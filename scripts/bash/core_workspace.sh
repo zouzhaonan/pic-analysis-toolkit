@@ -54,6 +54,8 @@ reset_mapping_outputs() {
   safe_rm_rf "$TMP_DIR"
   safe_rm_rf "$BAM_DIR"
   safe_rm_rf "$COUNTS_DIR"
+  safe_rm_rf "$COUNTS_EXON_DIR"
+  safe_rm_rf "$COUNTS_INTRON_DIR"
   safe_rm_rf "$LOG_DIR"
   safe_rm_rf "$MAP_SUMMARY"
   safe_rm_rf "${OUTPUT_DIR}/mapping_sum.tsv"
@@ -110,6 +112,9 @@ finalize_outputs() {
 
   shopt -s nullglob
   for count_file in "${COUNTS_DIR:?}/"*; do
+    pigz -f -p 1 "$count_file"
+  done
+  for count_file in "${COUNTS_EXON_DIR:?}/"*.txt "${COUNTS_INTRON_DIR:?}/"*.txt; do
     pigz -f -p 1 "$count_file"
   done
   shopt -u nullglob

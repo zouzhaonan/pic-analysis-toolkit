@@ -115,6 +115,71 @@ pic_get_gtf_path() {
   printf "%s\n" "$mapped"
 }
 
+# --count-mode exon+intron で使うイントロンの SAF (featureCounts -F SAF)。
+pic_get_intron_saf_path() {
+  local genome_name="$1"
+  printf "%s\n" "$(pic_resolve_lib_dir)/gtf/${genome_name}.introns.saf"
+}
+
+# GTF からイントロンの SAF を作る: 遺伝子ごとの gene body (gene 行。無ければその遺伝子の
+# エキソンの端から端) から、同じ鎖のすべての遺伝子のエキソンを除いた区間。GeneID は gene_id。
+# 一時ファイルに書いてから置き換えるので、同時に呼ばれても壊れたファイルは残らない。
+# 使い方: pic_build_intron_saf <gtf (.gz 可)> <出力の SAF>
+pic_build_intron_saf() {
+  local gtf="$1" out="$2" work
+  work="$(mktemp -d "${out}.work.XXXXXX")" || return 1
+  if ! {
+    gzip -cdf "$gtf" | awk -F'\t' -v OFS='\t' -v genes="${work}/genes.bed" -v exons="${work}/exons.bed" '
+      $3 != "gene" && $3 != "exon" { next }
+      {
+        if (!match($9, /(^|;)[ ]*gene_id "[^"]*"/)) next
+        g = substr($9, RSTART, RLENGTH); sub(/.*gene_id "/, "", g); sub(/"$/, "", g)
+      }
+      $3 == "gene" { print $1, $4 - 1, $5, g, ".", $7 > genes; has[g] = 1; next }
+      {
+        print $1, $4 - 1, $5, ".", ".", $7 > exons
+        k = g SUBSEP $1 SUBSEP $7
+        if (!(k in s) || $4 - 1 < s[k]) s[k] = $4 - 1
+        if ($5 > e[k]) e[k] = $5
+      }
+      END {
+        for (k in s) {
+          split(k, p, SUBSEP)
+          if (!(p[1] in has)) print p[2], s[k], e[k], p[1], ".", p[3] > genes
+        }
+      }' &&
+      LC_ALL=C sort -k1,1 -k2,2n "${work}/genes.bed" >"${work}/genes.sorted.bed" &&
+      LC_ALL=C sort -k1,1 -k2,2n "${work}/exons.bed" |
+      bedtools merge -s -c 6 -o distinct -i - |
+        awk -F'\t' -v OFS='\t' '{ print $1, $2, $3, ".", ".", $4 }' >"${work}/exons.merged.bed" &&
+      bedtools subtract -s -a "${work}/genes.sorted.bed" -b "${work}/exons.merged.bed" |
+      awk -F'\t' -v OFS='\t' 'BEGIN { print "GeneID", "Chr", "Start", "End", "Strand" }
+        { print $4, $1, $2 + 1, $3, $6 }' >"${work}/introns.saf" &&
+      mv "${work}/introns.saf" "${out}.tmp.$$" &&
+      mv "${out}.tmp.$$" "$out"
+  }; then
+    rm -rf "$work"
+    return 1
+  fi
+  rm -rf "$work"
+}
+
+# イントロンの SAF が無い (または GTF より古い) ときに作る。build-genome より前に入れた
+# ゲノム (hg38・mm10 など) でも、初めて --count-mode exon+intron で数えるときにここで作られる。
+pic_ensure_intron_saf() {
+  local genome_name="$1" gtf saf
+  gtf="$(pic_get_gtf_path "$genome_name")"
+  saf="$(pic_get_intron_saf_path "$genome_name")"
+  if [[ -s "$saf" && ! "$gtf" -nt "$saf" ]]; then
+    return 0
+  fi
+  log_info "Building intron SAF for ${genome_name}: ${saf}"
+  pic_build_intron_saf "$gtf" "$saf" || {
+    handle_error "Failed to build intron SAF for ${genome_name}: ${saf}"
+    return 1
+  }
+}
+
 pic_get_chromsize_path() {
   local genome_name="$1"
   printf "%s\n" "$(pic_resolve_lib_dir)/chrom_size/${genome_name}.chrom.sizes"

@@ -6,7 +6,8 @@
 # 入力:
 #   genome 名、fasta/gtf の path と source 情報。
 # 出力:
-#   HISAT2 index と register/genome_map.tsv。
+#   HISAT2 index、GTF の写しとイントロンの SAF (--count-mode exon+intron 用)、
+#   register/genome_map.tsv。
 
 run_build_genome_command() {
   local genome_name="$PREPARE_GENOME"
@@ -35,6 +36,8 @@ run_build_genome_command() {
 
   log_info "Copying GTF to ${gtf_copy_path}"
   cp -f "$gtf_path" "$gtf_copy_path"
+  log_info "Building intron SAF: $(pic_get_intron_saf_path "$genome_name")"
+  pic_build_intron_saf "$gtf_copy_path" "$(pic_get_intron_saf_path "$genome_name")"
   log_info "Generating chrom.sizes with faSize: ${chromsize_copy_path}"
   faSize -detailed -tab "$fasta_path" > "$chromsize_copy_path"
 

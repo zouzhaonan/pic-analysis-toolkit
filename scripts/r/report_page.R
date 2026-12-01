@@ -600,6 +600,42 @@ else 'dds &lt;- nbinomWaldTest(dds)\n')
     'coldata &lt;- data.frame(group = factor(grp), row.names = colnames(umi_counts))\n'
   }
 
+  # featureCounts の数え方 (pic mapping --count-mode。記録の無い旧出力は exon)。
+  count_mode <- pic_param(params, "count_mode", "exon")
+  assign_step <- if (identical(count_mode, "exon+intron")) {
+    list(name = "Read-to-Gene Assignment",
+      desc = paste0('<code>featureCounts</code> on the forward/sense strand (<code>-s 1</code>) to exons; reads overlapping no exon are then ',
+                    'assigned to introns (gene body minus all exons on the same strand), so each gene is counted from exonic and intronic reads. ',
+                    'The gene id is stored in each read&#39;s <code>XT</code> tag.'),
+      code = code_block(sprintf(paste0(
+'featureCounts -s 1 -t exon -g gene_id -a %s.gtf -R BAM \\\n',
+'    -o count/${sample}.fc.tsv map/${sample}.bam\n',
+'samtools view -b -d XS:Unassigned_NoFeatures -U map/${sample}.exon.bam map/${sample}.bam.featureCounts.bam |\n',
+'    samtools view -b -x XS -x XN -x XT -o map/${sample}.nofeature.bam -\n',
+'featureCounts -s 1 -F SAF -a %s.introns.saf -R BAM \\\n',
+'    -o count/${sample}.intron.fc.tsv map/${sample}.nofeature.bam\n',
+'samtools cat map/${sample}.exon.bam map/${sample}.nofeature.bam.featureCounts.bam |\n',
+'    samtools sort -o map/${sample}.assigned.bam -\n',
+'samtools index%s map/${sample}.assigned.bam'), html_escape(genome), html_escape(genome), idx_opt)))
+  } else {
+    gb <- identical(count_mode, "genebody")
+    list(name = "Read-to-Gene Assignment",
+      desc = paste0('<code>featureCounts</code> on the forward/sense strand (<code>-s 1</code>)',
+                    if (gb) ' to whole gene bodies (exons and introns)' else '',
+                    '; the gene id is stored in each read&#39;s <code>XT</code> tag.'),
+      code = code_block(sprintf(paste0(
+'featureCounts -s 1 -t %s -g gene_id -a %s.gtf -R BAM \\\n',
+'    -o count/${sample}.fc.tsv map/${sample}.bam\n',
+'samtools sort -o map/${sample}.assigned.bam map/${sample}.bam.featureCounts.bam\n',
+'samtools index%s map/${sample}.assigned.bam'), if (gb) "gene" else "exon", html_escape(genome), idx_opt)))
+  }
+  # exon+intron: エキソンだけ・イントロンだけの表でも DESeq2 を流し、DEG を分けた (pic deseq2 が記録する)。
+  ei_desc <- if (identical(pic_param(params, paste0("deseq2_exon_intron__", genome)), "1")) {
+    paste0(' Exon-only and intron-only UMI counts were each analysed the same way with their own size factors, and each DEG is classed as ',
+           '<b>both</b>, <b>exon_only</b> or <b>intron_only</b> (significant in the same direction in both or one), <b>discordant</b> (significant in the opposite direction), ',
+           '<b>intron_fraction_shift</b> (neither significant and the intron log<sub>2</sub>FC below half the combined one in its direction) or <b>weak</b> (otherwise).')
+  } else ""
+
   step_defs <- c(pre_steps, list(
     list(name = "Adapter Trimming &amp; Alignment",
       desc = paste0('Trim the 3&#39; PIC adapter (<code>Trim Galore</code>), then align single-end to the ',
@@ -610,13 +646,7 @@ else 'dds &lt;- nbinomWaldTest(dds)\n')
 'samtools sort -o map/${sample}.bam map/${sample}.sam\n',
 'samtools index%s map/${sample}.bam'), html_escape(genome), html_escape(hisat2_opts), idx_opt))),
 
-    list(name = "Read-to-Gene Assignment",
-      desc = '<code>featureCounts</code> on the forward/sense strand (<code>-s 1</code>); the gene id is stored in each read&#39;s <code>XT</code> tag.',
-      code = code_block(sprintf(paste0(
-'featureCounts -s 1 -t exon -g gene_id -a %s.gtf -R BAM \\\n',
-'    -o count/${sample}.fc.tsv map/${sample}.bam\n',
-'samtools sort -o map/${sample}.assigned.bam map/${sample}.bam.featureCounts.bam\n',
-'samtools index%s map/${sample}.assigned.bam'), html_escape(genome), idx_opt))),
+    assign_step,
 
     list(name = "UMI Counting",
       desc = 'Collapse UMIs per gene (<code>XT</code>) per barcode with <code>UMI-tools</code> (exact-<code>unique</code> method).',
@@ -628,7 +658,7 @@ else 'dds &lt;- nbinomWaldTest(dds)\n')
       desc = paste0('Join the per-sample UMI counts into a genes&times;samples matrix and run <code>DESeq2</code>: ',
                     '<code>', html_escape(ds_design), '</code> design, <b>', sf_label, '</b> size factors, ',
                     'all pairwise group contrasts, DEGs at <code>padj&nbsp;&lt;&nbsp;0.1</code>.',
-                    blind_desc, batch_desc, batch_vis),
+                    blind_desc, batch_desc, batch_vis, ei_desc),
       code = code_block(paste0(
 '<span class="c"># R</span>\n',
 'grp &lt;- c("Cntl_Nega","Cntl_Nega","Cntl_Nega", "Cntl_Posi","Cntl_Posi","Cntl_Posi", ...)  <span class="c"># one per sample</span>\n',

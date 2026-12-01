@@ -196,7 +196,7 @@ run_pipeline_subcommand() {
 
   local sample_sheet="" raw_fastq_dir="" run_name="" out_dir="" demux_fastq_dir=""
   local run_name_set=0 no_report=0 no_aggregate=0 barcode_first=0
-  local hisat2_very_sensitive=0 hisat2_score_min=""
+  local hisat2_very_sensitive=0 hisat2_score_min="" count_mode=""
   # 既定は pic mapping と同じ (threads=PIC_DEFAULT_THREADS, jobs=1)。
   # 指定がなければ mapping に渡さず、mapping 側の既定に任せる。
   local threads="" jobs=""
@@ -266,6 +266,10 @@ run_pipeline_subcommand() {
       hisat2_score_min="${2:-}"
       shift 2
       ;;
+    --count-mode)
+      count_mode="${2:-}"
+      shift 2
+      ;;
     --threads)
       threads="${2:-}"
       shift 2
@@ -280,7 +284,7 @@ run_pipeline_subcommand() {
       ;;
     *)
       handle_error "Unknown option: $1"
-      handle_error "pic all のオプション: --sample-sheet / --raw-fastq-dir / --demux-fastq-dir / --run-name / --out-dir / --threads / --jobs / --covariate / --no-report / --no-aggregate / --rin-run-dir / --rin-pc-dir / --rin-pc-hs-dir / --hisat2-score-min / --hisat2-very-sensitive"
+      handle_error "pic all のオプション: --sample-sheet / --raw-fastq-dir / --demux-fastq-dir / --run-name / --out-dir / --threads / --jobs / --covariate / --no-report / --no-aggregate / --rin-run-dir / --rin-pc-dir / --rin-pc-hs-dir / --hisat2-score-min / --hisat2-very-sensitive / --count-mode"
       handle_error "詳細な調整が必要な場合は deseq2 / enrich を個別に実行してください。"
       exit 1
       ;;
@@ -320,6 +324,9 @@ run_pipeline_subcommand() {
   fi
   if [[ -n "$hisat2_score_min" ]]; then
     mapping_args+=(--hisat2-score-min "$hisat2_score_min")
+  fi
+  if [[ -n "$count_mode" ]]; then
+    mapping_args+=(--count-mode "$count_mode")
   fi
   if [[ -n "$threads" ]]; then
     mapping_args+=(--threads "$threads")

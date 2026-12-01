@@ -69,6 +69,8 @@ build_mapping_paths() {
   MAPPING_JOB_LOG="${LOG_DIR}/${output_stem}.mapping_tools.log"
   MAPPING_JOB_SUMMARY="${LOG_DIR}/${output_stem}.mapping.log"
   MAPPING_JOB_FC_SUMMARY="${LOG_DIR}/${output_stem}.feature.tsv.summary"
+  # --count-mode exon+intron の 2 段目 (イントロン) の summary
+  MAPPING_JOB_FC_INTRON_SUMMARY="${LOG_DIR}/${output_stem}.intron.feature.tsv.summary"
   OUTPUT_BAM="${BAM_DIR}/${output_stem}.bam"
   INPUT_FASTQ="$(demux_fastq_path "$sample_name")"
 }
@@ -170,6 +172,7 @@ write_analysis_params() {
     printf "filter_primer_reads\t%s\n" "${FILTER_PRIMER_READS:-0}"
     printf "trim_adapter\t%s\n" "GATCGTCGGACT"
     printf "featurecounts_strand\t%s\n" "1"
+    printf "count_mode\t%s\n" "${COUNT_MODE:-exon}"
     # 大きな染色体で CSI にしたときだけ書く (BAI の通常のゲノムではこの行は無く、従来と同じ)。
     if compgen -G "${BAM_DIR}/*.bam.csi" >/dev/null; then
       printf "bam_index\t%s\n" "csi"
@@ -180,6 +183,7 @@ write_analysis_params() {
 run_hisat2_alignment() {
   local genome_name="$1"
   local hisat2_args=()
+  local view_args=()
   local hisat2_index_prefix
 
   hisat2_index_prefix="$(pic_get_hisat2_index_prefix "$genome_name")"
@@ -194,6 +198,13 @@ run_hisat2_alignment() {
     hisat2_args+=(--score-min "$HISAT2_SCORE_MIN")
   fi
 
+  # exon+intron: hisat2 の XS:A (スプライスの鎖) と XN:i を外す。featureCounts -R BAM は
+  # XS:Z (割り当ての結果) と XN を後ろに足すだけなので、残すと XS が 2 つになり、
+  # samtools view -d XS:Unassigned_NoFeatures で 2 段目の読みを選べない。
+  if [[ "${COUNT_MODE:-exon}" = "exon+intron" ]]; then
+    view_args+=(-x XS -x XN)
+  fi
+
   # --mm: 索引をメモリマップで読む。同時に走る hisat2 (--jobs や --sample を並べたとき) が
   # 索引をページキャッシュで共有するので、1 本ごとに索引分 (mm10 で約 4 GB) を持たなくなる。
   # 実測 (mm10, 4.9M reads, -p 8): RssAnon 3971 -> 97 MB/本、4 本同時で 15.9 -> 0.4 GB。
@@ -204,7 +215,7 @@ run_hisat2_alignment() {
       "${hisat2_args[@]}" \
       -U "${MAPPING_JOB_PREFIX}_trimmed.fq.gz" \
       --summary-file "${MAPPING_JOB_SUMMARY}" |
-      samtools view -@ "$THREADS" -huS |
+      samtools view -@ "$THREADS" -huS "${view_args[@]}" |
       samtools sort -@ "$THREADS" -o "${MAPPING_JOB_PREFIX}.bam"
   } >>"$MAPPING_JOB_LOG" 2>&1
 }
@@ -212,15 +223,66 @@ run_hisat2_alignment() {
 run_feature_counts() {
   local genome_name="$1"
   local gtf_path
+  local fc_args=()
 
   gtf_path="$(pic_get_gtf_path "$genome_name")"
+  # genebody: GTF の gene 行 (遺伝子の全長) に重なる読みを数える。
+  if [[ "${COUNT_MODE:-exon}" = "genebody" ]]; then
+    fc_args+=(-t gene)
+  fi
 
   # featureCounts は summary を -o の隣 (tmp/) に書くため、生成後に log/ へ移す
   # (count 本体 .feature.tsv は scratch なので tmp/ のまま cleanup で破棄)。
-  featureCounts -T "$THREADS" -s1 -a "$gtf_path" \
+  featureCounts -T "$THREADS" -s1 "${fc_args[@]}" -a "$gtf_path" \
     -o "${MAPPING_JOB_PREFIX}.feature.tsv" -R BAM "${MAPPING_JOB_PREFIX}.bam" \
-    >>"$MAPPING_JOB_LOG" 2>&1
+    >>"$MAPPING_JOB_LOG" 2>&1 || return 1
   mv "${MAPPING_JOB_PREFIX}.feature.tsv.summary" "${MAPPING_JOB_FC_SUMMARY}"
+  MAPPING_JOB_COUNTED_BAM="${MAPPING_JOB_PREFIX}.bam.featureCounts.bam"
+
+  if [[ "${COUNT_MODE:-exon}" = "exon+intron" ]]; then
+    run_intron_feature_counts "$genome_name" || return 1
+  fi
+}
+
+# exon+intron の 2 段目。どのエキソンにも重ならなかった読み (Unassigned_NoFeatures) だけを、
+# タグを外してイントロンの SAF で数える。1 段目のほかの読みと合わせて 1 つの BAM にする
+# (umi_tools は遺伝子 (XT) ごとに UMI をまとめるので、同じ分子のエキソンとイントロンの読みは 1 つに数えられる)。
+# あわせて、エキソンだけ・イントロンだけの UMI の表も作る (counts_exon/・counts_intron/)。
+run_intron_feature_counts() {
+  local genome_name="$1"
+  local saf stem p="$MAPPING_JOB_PREFIX"
+
+  saf="$(pic_get_intron_saf_path "$genome_name")"
+  pic_ensure_intron_saf "$genome_name" >>"$MAPPING_JOB_LOG" 2>&1 || return 1
+  stem="$(basename "$p")"
+
+  {
+    samtools view -@ "$THREADS" -u -d XS:Unassigned_NoFeatures \
+      -U "${p}.exon.bam" "${p}.bam.featureCounts.bam" |
+      samtools view -@ "$THREADS" -b -x XS -x XN -x XT -o "${p}.nofeature.bam" - &&
+      featureCounts -T "$THREADS" -s1 -F SAF -a "$saf" \
+        -o "${p}.intron.feature.tsv" -R BAM "${p}.nofeature.bam" &&
+      mv "${p}.intron.feature.tsv.summary" "$MAPPING_JOB_FC_INTRON_SUMMARY" &&
+      samtools cat -o "${p}.counted.bam" "${p}.exon.bam" "${p}.nofeature.bam.featureCounts.bam"
+  } >>"$MAPPING_JOB_LOG" 2>&1 || return 1
+  MAPPING_JOB_COUNTED_BAM="${p}.counted.bam"
+
+  # エキソンだけ (1 段目の Assigned)・イントロンだけ (2 段目の Assigned) の UMI の表
+  mkdir -p "$COUNTS_EXON_DIR" "$COUNTS_INTRON_DIR"
+  count_assigned_part "${p}.exon.bam" "${p}.part_exon.bam" "${COUNTS_EXON_DIR}/${stem}.txt" || return 1
+  count_assigned_part "${p}.nofeature.bam.featureCounts.bam" "${p}.part_intron.bam" \
+    "${COUNTS_INTRON_DIR}/${stem}.txt" || return 1
+}
+
+# BAM のうち Assigned の読みだけを並べ替えて umi_tools count (pic の数え方と同じ引数) にかける。
+count_assigned_part() {
+  local in_bam="$1" tmp_bam="$2" out_table="$3"
+  {
+    samtools view -@ "$THREADS" -u -d XS:Assigned "$in_bam" |
+      samtools sort -@ "$THREADS" -o "$tmp_bam" - &&
+      index_bam "$tmp_bam"
+  } >>"$MAPPING_JOB_LOG" 2>&1 || return 1
+  run_umi_count_for_bam "$tmp_bam" "$out_table" && [[ -s "$out_table" ]]
 }
 
 # BAM の索引を作る。BAI は 2^29 (536,870,912) bp より先の位置を持てないので、
@@ -257,12 +319,15 @@ index_bam() {
 
 finalize_mapping_bam() {
   samtools sort -@ "$THREADS" -o "$OUTPUT_BAM" \
-    "${MAPPING_JOB_PREFIX}.bam.featureCounts.bam" >>"$MAPPING_JOB_LOG" 2>&1
+    "${MAPPING_JOB_COUNTED_BAM:-${MAPPING_JOB_PREFIX}.bam.featureCounts.bam}" >>"$MAPPING_JOB_LOG" 2>&1
   index_bam "$OUTPUT_BAM" -@ "$THREADS" >>"$MAPPING_JOB_LOG" 2>&1
 }
 
 cleanup_mapping_job_files() {
   rm -f "${MAPPING_JOB_PREFIX}"{.fastq.gz,.fastq.gz.tmp,_trimmed.fq.gz,.bam.featureCounts.bam,.bam,.feature.tsv}
+  # exon+intron の 2 段目の中間物
+  rm -f "${MAPPING_JOB_PREFIX}"{.exon.bam,.nofeature.bam,.nofeature.bam.featureCounts.bam,.counted.bam,.intron.feature.tsv} \
+    "${MAPPING_JOB_PREFIX}".part_{exon,intron}.bam{,.bai,.csi}
 }
 
 run_single_mapping_job() {
@@ -393,8 +458,31 @@ exec_mapping_jobs() {
   debug_log "RESULT=exec_mapping_jobs status=ok"
 }
 
+# --count-mode に要る参照を、mapping を並べる前に 1 回だけ確かめる / 作る。
+prepare_count_mode_references() {
+  local genome_name gtf
+  case "${COUNT_MODE:-exon}" in
+  exon+intron)
+    while IFS= read -r genome_name; do
+      pic_ensure_intron_saf "$genome_name" || return 1
+    done < <(cut -f2 "$JOB_QUEUE" | sort -u)
+    ;;
+  genebody)
+    while IFS= read -r genome_name; do
+      gtf="$(pic_get_gtf_path "$genome_name")"
+      # awk が途中で抜けると gzip が SIGPIPE で止まる (pipefail で失敗扱いになる) ので || true
+      if ! { gzip -cdf "$gtf" 2>/dev/null || true; } | awk -F'\t' '$3 == "gene" { found = 1; exit } END { exit !found }'; then
+        handle_error "--count-mode genebody needs gene lines in the GTF: ${gtf}"
+        return 1
+      fi
+    done < <(cut -f2 "$JOB_QUEUE" | sort -u)
+    ;;
+  esac
+}
+
 map_and_count_feature() {
   prepare_job_queue
+  prepare_count_mode_references || return 1
   exec_mapping_jobs
 }
 
@@ -460,11 +548,19 @@ mapping_sum() {
   debug_kv "input.awk" "$MAP_SUMMARY_AWK"
   debug_kv "output.map_summary" "$MAP_SUMMARY"
   {
-    printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n" \
-      "sample" "group" "barcode" "total" "trimmed" "unmapped" "multimapping" "nofeatures" \
-      "ambiguity" "assigned" "umis" "genes" "umis/genes" "assigned/umis"
+    # exon+intron では ambiguity と assigned の間に intron (イントロンで数えた読み) の列が入る。
+    # assigned はエキソンで数えた読み、nofeatures はどちらにも当たらなかった読み。
+    if [[ "${COUNT_MODE:-exon}" = "exon+intron" ]]; then
+      printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n" \
+        "sample" "group" "barcode" "total" "trimmed" "unmapped" "multimapping" "nofeatures" \
+        "ambiguity" "intron" "assigned" "umis" "genes" "umis/genes" "assigned/umis"
+    else
+      printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n" \
+        "sample" "group" "barcode" "total" "trimmed" "unmapped" "multimapping" "nofeatures" \
+        "ambiguity" "assigned" "umis" "genes" "umis/genes" "assigned/umis"
+    fi
 
-    awk -F"\t" -v OFS="\t" \
+    awk -F"\t" -v OFS="\t" -v count_mode="${COUNT_MODE:-exon}" \
       -v log_dir="$LOG_DIR" -v count_dir="$COUNTS_DIR" \
       -v job_queue="$JOB_QUEUE" -f "$MAP_SUMMARY_AWK" \
       "$TOTAL_READS" | sort -k1,1n -k5,5n | cut -f2-
@@ -680,7 +776,10 @@ reset_sample_outputs() {
     "${COUNTS_DIR}/${sample_name}.txt" "${COUNTS_DIR}/${sample_name}.txt.gz" \
     "${BIGWIG_DIR}/${sample_name}_umi.cpm.bw" \
     "${LOG_DIR}/${sample_name}.mapping_tools.log" "${LOG_DIR}/${sample_name}.mapping.log" \
-    "${LOG_DIR}/${sample_name}.feature.tsv.summary" "$(sample_done_marker "$sample_name")"
+    "${LOG_DIR}/${sample_name}.feature.tsv.summary" "$(sample_done_marker "$sample_name")" \
+    "${LOG_DIR}/${sample_name}.intron.feature.tsv.summary" \
+    "${COUNTS_EXON_DIR}/${sample_name}.txt" "${COUNTS_EXON_DIR}/${sample_name}.txt.gz" \
+    "${COUNTS_INTRON_DIR}/${sample_name}.txt" "${COUNTS_INTRON_DIR}/${sample_name}.txt.gz"
 }
 
 # 整形した sample sheet から job_queue を作る (サンプルの並びは sample sheet の順)。
@@ -706,6 +805,7 @@ write_sample_done_marker() {
   {
     printf "sample\t%s\n" "$sample_name"
     printf "genome\t%s\n" "$genome_name"
+    printf "count_mode\t%s\n" "${COUNT_MODE:-exon}"
     printf "finished_at\t%s\n" "$(date '+%Y-%m-%dT%H:%M:%S%z')"
     printf "pic_version\t%s\n" "$(cat "${PIC_ROOT}/VERSION" 2>/dev/null || echo unknown)"
   } >"${marker}.tmp"
@@ -791,6 +891,19 @@ collect_mapping_outputs() {
     return 1
   fi
 
+  # 済んだサンプルの数え方 (.done の count_mode。無い古い印は exon) が、今の --count-mode と同じか。
+  local mismatch
+  mismatch="$(while IFS= read -r sample_name; do
+    awk -F'\t' -v s="$sample_name" -v want="${COUNT_MODE:-exon}" '
+      $1 == "count_mode" { m = $2 } END { if (m == "") m = "exon"; if (m != want) print s " (" m ")" }' \
+      "$(sample_done_marker "$sample_name")"
+  done < <(cut -f4 "$JOB_QUEUE"))"
+  if [[ -n "$mismatch" ]]; then
+    handle_error "These samples were counted with another --count-mode (now: ${COUNT_MODE:-exon}):"
+    printf "%s\n" "$mismatch" >&2
+    return 1
+  fi
+
   mkdir -p "$SUMMARY_DIR" "$DEFTABLE_DIR"
   write_analysis_params
 
@@ -844,6 +957,7 @@ run_resume_mapping_command() {
   mkdir -p "$OUTPUT_DIR" "$LOG_DIR" "$BAM_DIR" "$COUNTS_DIR" "$BIGWIG_DIR"
   use_collect_workspace
   prepare_sample_mode_queue
+  prepare_count_mode_references || exit 1
 
   while IFS= read -r sample_name; do
     while (( $(jobs -pr | wc -l) >= MAPPING_JOBS )); do

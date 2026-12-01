@@ -31,7 +31,7 @@ source(file.path(script_dir, "dimension_plots.R"))
 # 部分の済んだ印と中間ファイルは <out-dir>/.pic_deseq2_parts_<project>/ (deseq2_common.R)。
 
 # fit の表を書く。書いたファイルのパスと stats を返す。
-write_fit_outputs <- function(args, deg_dir, mat, fit, contrasts, e2g, label) {
+write_fit_outputs <- function(args, deg_dir, mat, fit, contrasts, e2g, label, def = NULL) {
   # 採用したサイズ因子の方法をレポート用に記録する。
   # サンプルシートに複数 genome があると本関数は genome ごとに呼ばれるため、
   # キーに genome を含めないと後の genome が前の記録を上書きしてしまう。
@@ -64,6 +64,17 @@ write_fit_outputs <- function(args, deg_dir, mat, fit, contrasts, e2g, label) {
   }
   message("[INFO] Building stats and summary tables")
   stats_tables <- build_stats_tables(fit$stats, contrasts, e2g, args$fdr)
+  # pic mapping --count-mode exon+intron の出力 (counts_exon/・counts_intron/) があれば、
+  # それぞれでも DESeq2 を流して結果表に列を足す (有意の判定は合算のまま)。
+  split_dirs <- if (!is.null(def)) pic_split_count_dirs(args$count_dir, def) else NULL
+  ei_key <- paste0("deseq2_exon_intron__", args$genome)
+  if (!is.null(split_dirs)) {
+    stats_tables$stats <- add_exon_intron_columns(stats_tables$stats, split_dirs, def, contrasts, e2g,
+                                                  args$covariates, args$fdr, args$threads, args$mem_gb)
+    pic_write_analysis_param(args$out_dir, ei_key, "1")
+  } else {
+    pic_remove_analysis_params(args$out_dir, ei_key)
+  }
   normcount <- build_normalized_counts(fit$dds, e2g)
   deg_count_summary <- build_deg_count_summary(stats_tables$stats, contrasts, args$fdr)
 
@@ -156,7 +167,7 @@ run_part_fit <- function(args, deg_dir, def, contrasts, e2g, key, parts_dir) {
   prep <- build_deseq_dds(mat, def, args$covariates)
   message("[INFO] Running DESeq2")
   fit <- fit_deseq(prep$dds, contrasts, threads = args$threads, mem_gb = args$mem_gb)
-  out <- write_fit_outputs(args, deg_dir, mat, fit, contrasts, e2g, prep$label)
+  out <- write_fit_outputs(args, deg_dir, mat, fit, contrasts, e2g, prep$label, def)
   f_stats <- file.path(parts_dir, "fit_stats.rds")
   save_rds_atomic(as.data.frame(out$stats[, c("ens_gene", "padj")]), f_stats)
   write_part_marker(parts_dir, "fit", key, c(out$files, f_stats), fdr = args$fdr)
@@ -217,7 +228,7 @@ run_part_all <- function(args, deg_dir, def, contrasts, e2g, parts_dir) {
   fit <- fit_deseq(prep$dds, contrasts, threads = args$threads, mem_gb = args$mem_gb, master_pid = master_pid,
                    busy_threads = if (is.null(rlog_job)) 0L else 1L,
                    busy_gb = if (is.null(rlog_job)) 0 else mem$rlog_worker)
-  out <- write_fit_outputs(args, deg_dir, mat, fit, contrasts, e2g, prep$label)
+  out <- write_fit_outputs(args, deg_dir, mat, fit, contrasts, e2g, prep$label, def)
   message("[INFO] Collecting rlog (blind)")
   rlog_mat <- collect_rlog_matrix(fit$dds, rlog_job)
   # 共変量があれば、その効果を除いた rlog で DEG をクラスタに分ける (--part cluster と同じ)。

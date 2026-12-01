@@ -25,6 +25,12 @@ declare -gr PIC_DEFAULT_HISAT2_SCORE_MIN="L,0,-1"
 # 偽陽性で貼りつき、バーコード特異的な偽遺伝子を生む。誤除去の危険は無視できる
 # (生物学的配列が [自バーコード 6 塩基][T x8] になる確率は 81bp 全体で約 3e-7)。
 declare -gr PIC_DEFAULT_FILTER_PRIMER_READS=1
+# featureCounts での数え方 (--count-mode)。
+#   exon        : エキソンに重なる読みを数える (従来どおり。-t exon -g gene_id)
+#   genebody    : 遺伝子の全長 (GTF の gene 行) に重なる読みを数える (-t gene)
+#   exon+intron : エキソンで数え、どのエキソンにも重ならない読みをイントロン
+#                 (gene body − 同じ鎖の全エキソン) で数え足す
+declare -gr PIC_DEFAULT_COUNT_MODE="exon"
 declare -gr PIC_DEFAULT_OUTPUT_DIR=""
 declare -gr PIC_DEFAULT_SAMPLE_SHEET=""
 declare -gr PIC_DEFAULT_DEMUX_FASTQ_DIR=""
@@ -48,7 +54,7 @@ pic_default_run_name() {
 # 入力:
 #   出力ディレクトリ、sample sheet、thread 数、各フラグ、
 #   run 名、必要なら入力に使う demux 済み FASTQ ディレクトリ、
-#   hisat2 の追加フラグ、mapping の同時ジョブ数。
+#   hisat2 の追加フラグ、mapping の同時ジョブ数、featureCounts の数え方。
 # 出力:
 #   グローバル変数を設定する。
 
@@ -66,12 +72,14 @@ init_config() {
   local hisat2_score_min="${11:-}"
   local filter_primer_reads="${12:-0}"
   local mapping_jobs="${13:-1}"
+  local count_mode="${14:-$PIC_DEFAULT_COUNT_MODE}"
 
   declare -gr SKIP_DEMUX="$skip_demux"
   declare -gr SIMULATION_MODE="$simulation_mode"
   declare -gr HISAT2_VERY_SENSITIVE="$hisat2_very_sensitive"
   declare -gr HISAT2_SCORE_MIN="$hisat2_score_min"
   declare -gr FILTER_PRIMER_READS="$filter_primer_reads"
+  declare -gr COUNT_MODE="$count_mode"
   declare -gr LIB_DIR="$(pic_resolve_lib_dir)"
   declare -gr PIC_GENOME_MAP_FILE="${LIB_DIR}/register/genome_map.tsv"
 
@@ -87,6 +95,10 @@ init_config() {
   declare -gr BIGWIG_DIR="$output_dir/bw"
   declare -g TMP_DIR="$output_dir/tmp"
   declare -gr COUNTS_DIR="$output_dir/counts"
+  # --count-mode exon+intron のときだけ使う。エキソンだけ・イントロンだけで数えた UMI の表
+  # (pic deseq2 が見つけると、それぞれでも DESeq2 を流して結果表に列を足す)。
+  declare -gr COUNTS_EXON_DIR="$output_dir/counts_exon"
+  declare -gr COUNTS_INTRON_DIR="$output_dir/counts_intron"
   declare -gr LOG_DIR="$output_dir/log"
   # 集計/中間テーブル (mapping_sum, deftable, aggregate_profile) の集約先。
   # root 直下の散らばりを避けるため summary/ にまとめる。

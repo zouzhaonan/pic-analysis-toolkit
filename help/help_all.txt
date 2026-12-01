@@ -50,6 +50,21 @@ Optional options:
                              cDNA / 3'-fragment references are skipped
                              automatically (gene bodies shorter than the flank),
                              so this is only needed to disable it elsewhere.
+  --count-mode <mode>        How reads are assigned to genes (default: exon)
+                             exon        reads overlapping exons (featureCounts
+                                         -t exon -g gene_id)
+                             genebody    reads overlapping the whole gene (-t gene)
+                             exon+intron exons first; reads overlapping no exon
+                                         are then counted on introns (gene body
+                                         minus all exons on the same strand), so
+                                         pre-mRNA reads are counted too. The
+                                         intron SAF is built once from the GTF
+                                         (lib/gtf/<genome>.introns.saf). Also
+                                         writes exon-only / intron-only UMI
+                                         tables (counts_exon/, counts_intron/);
+                                         `pic deseq2` then adds exon_/intron_
+                                         log2FC and padj and exon_intron_class
+                                         to the stats table.
   --barcode-first            read1 layout is barcode(6) + UMI(6).
                              Default assumes the PIC standard UMI(6) + barcode(6).
                              Use only for libraries built with the two segments

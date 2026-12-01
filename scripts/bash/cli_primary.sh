@@ -50,6 +50,7 @@ parse_pic_common_long_options() {
   PIC_HISAT2_VERY_SENSITIVE="$PIC_DEFAULT_HISAT2_VERY_SENSITIVE"
   PIC_HISAT2_SCORE_MIN="$PIC_DEFAULT_HISAT2_SCORE_MIN"
   PIC_FILTER_PRIMER_READS="$PIC_DEFAULT_FILTER_PRIMER_READS"
+  PIC_COUNT_MODE="$PIC_DEFAULT_COUNT_MODE"
   PIC_DEMUX_FASTQ_DIR="$PIC_DEFAULT_DEMUX_FASTQ_DIR"
   PIC_RAW_FASTQ_DIR="$PIC_DEFAULT_RAW_FASTQ_DIR"
   PIC_DEMUX_LAYOUT=""
@@ -134,6 +135,21 @@ parse_pic_common_long_options() {
         exit 1
       fi
       PIC_HISAT2_SCORE_MIN="${2:-}"
+      shift 2
+      ;;
+    --count-mode)
+      if [[ "$allow_hisat2_very_sensitive" != 1 ]]; then
+        handle_error "--count-mode is not supported for ${subcommand}."
+        exit 1
+      fi
+      PIC_COUNT_MODE="${2:-}"
+      case "$PIC_COUNT_MODE" in
+      exon | genebody | exon+intron) ;;
+      *)
+        handle_error "--count-mode must be exon, genebody or exon+intron: ${PIC_COUNT_MODE}"
+        exit 1
+        ;;
+      esac
       shift 2
       ;;
     --barcode-first)
@@ -227,7 +243,8 @@ parse_pic_common_long_options() {
     "$PIC_DEMUX_LAYOUT" \
     "$PIC_HISAT2_SCORE_MIN" \
     "$PIC_FILTER_PRIMER_READS" \
-    "$PIC_MAPPING_JOBS"
+    "$PIC_MAPPING_JOBS" \
+    "$PIC_COUNT_MODE"
 }
 
 run_primary_family_subcommand() {

@@ -5,7 +5,7 @@
 #   sample ごとの集計結果を1行ずつ作る。
 # 入力:
 #   stdin から受け取る total_reads table。
-#   変数: job_queue, log_dir, count_dir。
+#   変数: job_queue, log_dir, count_dir, count_mode (exon+intron のときは intron の列を足す)。
 # 出力:
 #   mapping と UMI の指標をまとめたタブ区切りの集計行。
 
@@ -30,6 +30,7 @@ BEGIN {
     total = point == "all" ? $2 : point
 
     for (key in reads) delete reads[key]
+    for (key in reads2) delete reads2[key]
     trimmed = multi = 0
     umis = genes = 0
 
@@ -37,6 +38,7 @@ BEGIN {
     stem = (point == "all") ? sample : sample "_" point
     mapping_log = log_dir "/" stem ".mapping.log"
     feature_sum = log_dir "/" stem ".feature.tsv.summary"
+    intron_sum = log_dir "/" stem ".intron.feature.tsv.summary"
     umi_count = count_dir "/" stem ".txt"
     umis = genes = 0
 
@@ -54,6 +56,14 @@ BEGIN {
     while ((getline < feature_sum) > 0) {
       gsub("Unassigned_", "", $1)
       reads[$1] = $2
+    }
+    # exon+intron: 2 段目 (1 段目の NoFeatures をイントロンで数えたもの) の summary
+    if (count_mode == "exon+intron") {
+      while ((getline < intron_sum) > 0) {
+        gsub("Unassigned_", "", $1)
+        reads2[$1] = $2
+      }
+      close(intron_sum)
     }
 
     # count 表は gene x cell(barcode)。複数 barcode を合算したサンプルでは同じ gene が
@@ -78,6 +88,16 @@ BEGIN {
     # 追加の指標として、1遺伝子あたりの UMI 数などを計算する。
     umi_per_gene = genes > 0 ? umis/genes : "NA"
     ass_per_umis = umis > 0 ? reads["Assigned"]/umis : "NA"
+
+    if (count_mode == "exon+intron") {
+      # nofeatures = エキソンにもイントロンにも当たらなかった読み、ambiguity = 2 段の合計、
+      # assigned/umis はエキソンとイントロンの Assigned の合計で割る。
+      ass_per_umis = umis > 0 ? (reads["Assigned"] + reads2["Assigned"])/umis : "NA"
+      print ord[sample], sample, group[sample], barcode[sample], total, trimmed, reads["Unmapped"], multi, \
+            reads2["NoFeatures"] + 0, reads["Ambiguity"] + reads2["Ambiguity"], reads2["Assigned"] + 0, reads["Assigned"], \
+            umis, genes, umi_per_gene, ass_per_umis
+      continue
+    }
 
     # 先頭列は sample_sheet 順のソートキー。呼び出し側が cut で落とす。
     # simulation mode では 1 sample から point ごとに複数行出るが、その並びは

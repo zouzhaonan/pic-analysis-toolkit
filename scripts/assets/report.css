@@ -417,3 +417,4 @@ table.pic-cmatrix.pic-cmx-nocount{--cmx:20px;--cmx-pad:6px}
 /* 共変量 (pic deseq2 --covariate): Correlation / PCA の「Uncorrected / <共変量> effect removed」。
    ボタンはサブタブと同じ .pic-subtabs / .pic-subtabbtn で、タイトルの隣に置く (report_page.R) */
 .pic-covview[hidden]{display:none}
+.pic-ei-counts{font-size:13px;color:var(--muted);margin:6px 0 0}

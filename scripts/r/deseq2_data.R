@@ -867,3 +867,70 @@ build_degpattern_outputs <- function(
     merge_map = merge_map
   )
 }
+
+# ---------------------------------------------------------------------------
+# pic mapping --count-mode exon+intron の補助: エキソンだけ・イントロンだけの表での DESeq2
+# ---------------------------------------------------------------------------
+
+# <count_dir>_exon/ と <count_dir>_intron/ に deftable の全サンプルの表があれば、その 2 つのパス。無ければ NULL。
+pic_split_count_dirs <- function(count_dir, def) {
+  base <- sub("/+$", "", count_dir)
+  dirs <- c(exon = paste0(base, "_exon"), intron = paste0(base, "_intron"))
+  pref <- unique(def$count_prefix)
+  ok <- all(vapply(dirs, function(d) all(file.exists(file.path(d, paste0(pref, ".txt.gz")))), logical(1)))
+  if (ok) dirs else NULL
+}
+
+# 1 つの表 (エキソンだけ・イントロンだけ) で、合算と同じ design・比較の DESeq2 を流す。
+# サイズ因子はその表だけで決める。合算の記録 (pic_size_factor_method など) は書き換えない。
+pic_fit_part_stats <- function(count_dir, def, contrasts, e2g, covariates, threads = 1L, mem_gb = Inf) {
+  keys <- c("pic_size_factor_method", "pic_dispersion_method", "pic_wald_minmu")
+  saved <- mget(keys, envir = globalenv(), ifnotfound = list(NULL))
+  on.exit(for (k in keys) {
+    if (is.null(saved[[k]])) suppressWarnings(rm(list = k, envir = globalenv())) else assign(k, saved[[k]], envir = globalenv())
+  }, add = TRUE)
+  mat <- build_count_matrix(load_umi_tables(def, count_dir), e2g)
+  prep <- build_deseq_dds(mat, def, covariates)
+  fit <- fit_deseq(prep$dds, contrasts, threads = threads, mem_gb = mem_gb)
+  purrr::imap_dfr(fit$stats, function(res, cn) {
+    cv <- contrasts[[cn]]
+    tibble::tibble(aspect = format_contrast_label(cv[[2]], cv[[3]]), ens_gene = rownames(res),
+                   log2FoldChange = as.numeric(res$log2FoldChange), padj = as.numeric(res$padj))
+  })
+}
+
+# 合算の DEG を、エキソンだけ・イントロンだけの結果で分ける (合算で DEG でない遺伝子は NA)。
+#   discordant            … どちらかが合算と逆向きに有意
+#   both / exon_only / intron_only … 合算と同じ向きに有意なのが両方 / エキソンだけ / イントロンだけ
+#   intron_fraction_shift … どちらも有意でなく、イントロンの log2FC が合算の向きに合算の半分に満たない
+#                           (群全体のイントロンの割合の差による見かけの変化の疑い)
+#   weak                  … どちらも有意でない (上に当たらないもの)
+pic_exon_intron_class <- function(lfc, padj, e_lfc, e_padj, i_lfc, i_padj, fdr) {
+  s <- sign(lfc)
+  deg <- !is.na(padj) & padj < fdr & !is.na(lfc)
+  es <- !is.na(e_padj) & e_padj < fdr & !is.na(e_lfc)
+  isg <- !is.na(i_padj) & i_padj < fdr & !is.na(i_lfc)
+  e_same <- es & sign(e_lfc) == s
+  i_same <- isg & sign(i_lfc) == s
+  shift <- !is.na(i_lfc) & i_lfc * s < abs(lfc) / 2
+  cls <- ifelse((es & !e_same) | (isg & !i_same), "discordant",
+         ifelse(e_same & i_same, "both",
+         ifelse(e_same, "exon_only",
+         ifelse(i_same, "intron_only",
+         ifelse(shift, "intron_fraction_shift", "weak")))))
+  ifelse(deg, cls, NA_character_)
+}
+
+# 合算の stats に exon_log2FC / exon_padj / intron_log2FC / intron_padj / exon_intron_class を足す。
+add_exon_intron_columns <- function(stats, split_dirs, def, contrasts, e2g, covariates, fdr, threads = 1L, mem_gb = Inf) {
+  for (part in c("exon", "intron")) {
+    message(sprintf("[INFO] Running DESeq2 on %s-only counts (%s)", part, split_dirs[[part]]))
+    ps <- pic_fit_part_stats(split_dirs[[part]], def, contrasts, e2g, covariates, threads, mem_gb)
+    names(ps)[3:4] <- paste0(part, c("_log2FC", "_padj"))
+    stats <- dplyr::left_join(stats, ps, by = c("aspect", "ens_gene"))
+  }
+  stats$exon_intron_class <- pic_exon_intron_class(
+    stats$log2FoldChange, stats$padj, stats$exon_log2FC, stats$exon_padj,
+    stats$intron_log2FC, stats$intron_padj, fdr)
+  stats
+}

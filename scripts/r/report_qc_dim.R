@@ -34,11 +34,12 @@ PIC_FATE_COLORS <- c(
   multimapping = "#375623",
   nofeatures   = "#5B9BD5",
   ambiguity    = "#7030A0",
+  intron       = "#C5E0B4",   # pic mapping --count-mode exon+intron のときだけ mapping_sum にある列
   assigned     = "#70AD47"
 )
 PIC_FATE_LABELS <- c(
   trimmed = "Trimmed", unmapped = "Unmapped", multimapping = "Multi-mapping",
-  nofeatures = "No feature", ambiguity = "Ambiguous", assigned = "Assigned"
+  nofeatures = "No feature", ambiguity = "Ambiguous", intron = "Assigned (intron)", assigned = "Assigned"
 )
 
 read_mapping_sum <- function(path) {
@@ -48,8 +49,12 @@ read_mapping_sum <- function(path) {
 }
 
 section_mapping_qc <- function(msum, section_id = "qc", heading = "1. Mapping QC", src = "", group_map = NULL, group_pal = NULL) {
-  fate_cols <- names(PIC_FATE_COLORS)
+  # intron の列は --count-mode exon+intron のときだけある (そのとき assigned はエキソンの分)。
+  has_intron <- "intron" %in% colnames(msum)
+  fate_cols <- setdiff(names(PIC_FATE_COLORS), if (has_intron) character(0) else "intron")
   have_fate <- all(fate_cols %in% colnames(msum))
+  fate_labels <- PIC_FATE_LABELS
+  if (has_intron) fate_labels[["assigned"]] <- "Assigned (exon)"
   rd_cap <- paste0(section_id, "_rd_cap")
   sd_cap <- paste0(section_id, "_sd_cap")
   parts <- c(sprintf('<section id="%s"><h2>%s</h2>', section_id, heading))
@@ -65,7 +70,10 @@ section_mapping_qc <- function(msum, section_id = "qc", heading = "1. Mapping QC
                       'or lost as <b>No feature</b> (overlaps no gene), <b>Ambiguous</b> (overlaps several genes), ',
                       '<b>Multi-mapping</b>, or <b>Unmapped</b>. A too-low Assigned fraction &mdash; a large ',
                       '<b>No feature</b> / <b>Ambiguous</b> / <b>Unmapped</b> share &mdash; flags a poor-quality sample. ',
-                      'Bars are scaled to 100% so samples are comparable regardless of depth.</p>'),
+                      'Bars are scaled to 100% so samples are comparable regardless of depth.',
+                      if (has_intron) paste0(' Reads overlapping no exon are counted on introns: <b>Assigned (intron)</b>; ',
+                                             '<b>No feature</b> is then reads overlapping neither.') else '',
+                      '</p>'),
                sprintf('<div class="pic-capbox" id="%s">', rd_cap))
     # 目盛り (0-100%)
     ruler <- '<div class="pic-bar-ruler"><span>0%</span><span>20%</span><span>40%</span><span>60%</span><span>80%</span><span>100%</span></div>'
@@ -84,7 +92,7 @@ section_mapping_qc <- function(msum, section_id = "qc", heading = "1. Mapping QC
       for (cc in fate_cols) {
         pct <- 100 * vals[[cc]] / tot
         if (pct <= 0) next
-        tip <- sprintf("%s: %s (%.1f%%)", PIC_FATE_LABELS[[cc]], fmt_int(vals[[cc]]), pct)
+        tip <- sprintf("%s: %s (%.1f%%)", fate_labels[[cc]], fmt_int(vals[[cc]]), pct)
         segs <- c(segs, sprintf(
           '<div class="pic-seg" style="width:%.4f%%;background:%s" title="%s — %s"></div>',
           pct, PIC_FATE_COLORS[[cc]], html_escape(sample), html_escape(tip)
@@ -98,7 +106,7 @@ section_mapping_qc <- function(msum, section_id = "qc", heading = "1. Mapping QC
     }
     legend_items <- vapply(fate_cols, function(cc) sprintf(
       '<span class="pic-legend-item"><span class="pic-swatch" style="background:%s"></span>%s</span>',
-      PIC_FATE_COLORS[[cc]], PIC_FATE_LABELS[[cc]]
+      PIC_FATE_COLORS[[cc]], fate_labels[[cc]]
     ), character(1))
     parts <- c(parts,
       sprintf('<div class="pic-legend" style="margin-left:0;margin-bottom:6px">%s</div>', paste(legend_items, collapse = "")),

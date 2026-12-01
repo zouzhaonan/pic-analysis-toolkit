@@ -20,7 +20,10 @@ scatter_traces_by_dir <- function(df, x, y, numerator, denominator, hovertemplat
   for (k in c("ns", "down", "up")) {
     sub <- df[df$dir == k, , drop = FALSE]
     if (nrow(sub) == 0) next
-    cd <- lapply(seq_len(nrow(sub)), function(i) list(sub$cd1[[i]], sub$cd2[[i]]))
+    # customdata は cd1, cd2, … の列 (exon+intron では cd3 以降にエキソン・イントロンの値)
+    cdn <- grep("^cd[0-9]+$", colnames(sub), value = TRUE)
+    cdn <- cdn[order(as.integer(sub("^cd", "", cdn)))]
+    cd <- lapply(seq_len(nrow(sub)), function(i) lapply(cdn, function(cc) sub[[cc]][[i]]))
     traces[[length(traces) + 1]] <- list(
       x = as.list(as.numeric(sub[[x]])),
       y = as.list(as.numeric(sub[[y]])),
@@ -81,6 +84,19 @@ build_contrast_plots <- function(reg, stats, deg_counts, fdr, id_prefix = "", st
     base <- suppressWarnings(as.numeric(cs$baseMean))
     is_sig <- !is.na(padj) & padj < fdr & !is.na(lfc)
     dir <- ifelse(is_sig & lfc > 0, "up", ifelse(is_sig & lfc < 0, "down", "ns"))
+    # pic deseq2 が exon+intron の表から足した列 (エキソンだけ・イントロンだけの DESeq2 と DEG の分類)
+    has_ei <- all(c("exon_log2FC", "exon_padj", "intron_log2FC", "intron_padj", "exon_intron_class") %in% colnames(cs))
+    # hover の行は文字にしてから渡す (NA を "NA" と出すため)
+    ei_cd <- function(idx) {
+      if (!has_ei) return(NULL)
+      fmt <- function(v, f) { v <- suppressWarnings(as.numeric(v))[idx]; ifelse(is.finite(v), sprintf(f, v), "NA") }
+      cls <- as.character(cs$exon_intron_class)[idx]
+      data.frame(cd3 = paste0("<br>exon log<sub>2</sub>FC: ", fmt(cs$exon_log2FC, "%.2f"), ", p.adjust: ", fmt(cs$exon_padj, "%.3g"),
+                              "<br>intron log<sub>2</sub>FC: ", fmt(cs$intron_log2FC, "%.2f"), ", p.adjust: ", fmt(cs$intron_padj, "%.3g"),
+                              ifelse(is.na(cls), "", paste0("<br>class: ", cls))),
+                 stringsAsFactors = FALSE)
+    }
+    ei_ht <- if (has_ei) "%{customdata[2]}" else ""
 
     legend_top <- list(orientation = "h", yanchor = "bottom", y = 1.02, x = 0)
     # 縦軸 (fold change) ラベル: log2(numerator / denominator) を group 色で
@@ -95,7 +111,9 @@ build_contrast_plots <- function(reg, stats, deg_counts, fdr, id_prefix = "", st
     if (length(idxMA) > 0) {
       dfMA <- data.frame(x = base[idxMA], y = lfc[idxMA], gene = gene[idxMA], dir = dir[idxMA],
                          cd1 = padj[idxMA], cd2 = pval[idxMA], stringsAsFactors = FALSE)
-      ht <- "<b>%{text}</b><br>baseMean: %{x:.3g}<br>log<sub>2</sub>FC: %{y:.2f}<br>p.adjust: %{customdata[0]:.3g}<extra></extra>"
+      if (has_ei) dfMA <- cbind(dfMA, ei_cd(idxMA))
+      ht <- paste0("<b>%{text}</b><br>baseMean: %{x:.3g}<br>log<sub>2</sub>FC: %{y:.2f}<br>p.adjust: %{customdata[0]:.3g}",
+                   ei_ht, "<extra></extra>")
       tr <- scatter_traces_by_dir(dfMA, "x", "y", numerator, denominator, ht, group_pal)
       id <- sprintf("%sma_%s", id_prefix, flab)
       layout <- list(
@@ -115,7 +133,9 @@ build_contrast_plots <- function(reg, stats, deg_counts, fdr, id_prefix = "", st
     if (length(idxV) > 0) {
       dfV <- data.frame(x = lfc[idxV], y = -log10(pval[idxV]), gene = gene[idxV], dir = dir[idxV],
                         cd1 = padj[idxV], cd2 = pval[idxV], stringsAsFactors = FALSE)
-      ht <- "<b>%{text}</b><br>log<sub>2</sub>FC: %{x:.2f}<br>p-value: %{customdata[1]:.3g}<br>p.adjust: %{customdata[0]:.3g}<extra></extra>"
+      if (has_ei) dfV <- cbind(dfV, ei_cd(idxV))
+      ht <- paste0("<b>%{text}</b><br>log<sub>2</sub>FC: %{x:.2f}<br>p-value: %{customdata[1]:.3g}<br>p.adjust: %{customdata[0]:.3g}",
+                   ei_ht, "<extra></extra>")
       tr <- scatter_traces_by_dir(dfV, "x", "y", numerator, denominator, ht, group_pal)
       id <- sprintf("%svolcano_%s", id_prefix, flab)
       layout <- list(
@@ -129,6 +149,15 @@ build_contrast_plots <- function(reg, stats, deg_counts, fdr, id_prefix = "", st
     }
 
     item_html <- paste0('<div class="pic-ma-vol">', paste(cells, collapse = ""), '</div>')
+    # exon+intron: この比較の DEG を、エキソンだけ・イントロンだけの DESeq2 の結果で分けた数
+    if (has_ei && any(is_sig)) {
+      cls_lv <- c("both", "exon_only", "intron_only", "discordant", "intron_fraction_shift", "weak")
+      cls <- as.character(cs$exon_intron_class)[is_sig]
+      n_cls <- vapply(cls_lv, function(k) sum(cls == k, na.rm = TRUE), integer(1))
+      item_html <- paste0(item_html, sprintf(
+        '<p class="pic-ei-counts">DEGs by exon-only / intron-only analysis: %s (column <code>exon_intron_class</code> of the stats table)</p>',
+        paste(sprintf('<b>%s</b> %d', cls_lv, n_cls), collapse = " &middot; ")))
+    }
     items[[length(items) + 1L]] <- list(
       id = sprintf("%ssel_%s", id_prefix, flab),
       label = a, aspect = a, count = nd,
