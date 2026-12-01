@@ -86,15 +86,16 @@ build_contrast_plots <- function(reg, stats, deg_counts, fdr, id_prefix = "", st
     dir <- ifelse(is_sig & lfc > 0, "up", ifelse(is_sig & lfc < 0, "down", "ns"))
     # pic deseq2 が exon+intron の表から足した列 (エキソンだけ・イントロンだけの DESeq2 と DEG の分類)
     has_ei <- all(c("exon_log2FC", "exon_padj", "intron_log2FC", "intron_padj", "exon_intron_class") %in% colnames(cs))
-    # hover の行は文字にしてから渡す (NA を "NA" と出すため)
+    # hover の行は文字にしてから渡す (NA を "NA" と出すため)。DEG の点だけに付ける
+    # (全遺伝子 × 比較に付けるとレポートが何倍にも大きくなる)。
     ei_cd <- function(idx) {
       if (!has_ei) return(NULL)
       fmt <- function(v, f) { v <- suppressWarnings(as.numeric(v))[idx]; ifelse(is.finite(v), sprintf(f, v), "NA") }
       cls <- as.character(cs$exon_intron_class)[idx]
-      data.frame(cd3 = paste0("<br>exon log<sub>2</sub>FC: ", fmt(cs$exon_log2FC, "%.2f"), ", p.adjust: ", fmt(cs$exon_padj, "%.3g"),
-                              "<br>intron log<sub>2</sub>FC: ", fmt(cs$intron_log2FC, "%.2f"), ", p.adjust: ", fmt(cs$intron_padj, "%.3g"),
-                              ifelse(is.na(cls), "", paste0("<br>class: ", cls))),
-                 stringsAsFactors = FALSE)
+      txt <- paste0("<br>exon log<sub>2</sub>FC: ", fmt(cs$exon_log2FC, "%.2f"), ", p.adjust: ", fmt(cs$exon_padj, "%.3g"),
+                    "<br>intron log<sub>2</sub>FC: ", fmt(cs$intron_log2FC, "%.2f"), ", p.adjust: ", fmt(cs$intron_padj, "%.3g"),
+                    "<br>class: ", cls)
+      data.frame(cd3 = ifelse(is_sig[idx], txt, ""), stringsAsFactors = FALSE)
     }
     ei_ht <- if (has_ei) "%{customdata[2]}" else ""
 

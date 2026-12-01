@@ -610,8 +610,9 @@ else 'dds &lt;- nbinomWaldTest(dds)\n')
       code = code_block(sprintf(paste0(
 'featureCounts -s 1 -t exon -g gene_id -a %s.gtf -R BAM \\\n',
 '    -o count/${sample}.fc.tsv map/${sample}.bam\n',
-'samtools view -b -d XS:Unassigned_NoFeatures -U map/${sample}.exon.bam map/${sample}.bam.featureCounts.bam |\n',
+'samtools view -b -d XS:Unassigned_NoFeatures map/${sample}.bam.featureCounts.bam |\n',
 '    samtools view -b -x XS -x XN -x XT -o map/${sample}.nofeature.bam -\n',
+'samtools view -b -e \'[XS] != "Unassigned_NoFeatures"\' -o map/${sample}.exon.bam map/${sample}.bam.featureCounts.bam\n',
 'featureCounts -s 1 -F SAF -a %s.introns.saf -R BAM \\\n',
 '    -o count/${sample}.intron.fc.tsv map/${sample}.nofeature.bam\n',
 'samtools cat map/${sample}.exon.bam map/${sample}.nofeature.bam.featureCounts.bam |\n',

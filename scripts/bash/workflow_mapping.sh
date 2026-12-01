@@ -257,9 +257,12 @@ run_intron_feature_counts() {
   stem="$(basename "$p")"
 
   {
-    samtools view -@ "$THREADS" -u -d XS:Unassigned_NoFeatures \
-      -U "${p}.exon.bam" "${p}.bam.featureCounts.bam" |
+    # 2 段目へ渡す読みと、それ以外 (1 段目の結果のまま残す読み) に分ける
+    # (-U で 1 回に分けると、その出力が圧縮されない BAM になり tmp を大きく使う)。
+    samtools view -@ "$THREADS" -u -d XS:Unassigned_NoFeatures "${p}.bam.featureCounts.bam" |
       samtools view -@ "$THREADS" -b -x XS -x XN -x XT -o "${p}.nofeature.bam" - &&
+      samtools view -@ "$THREADS" -b -e '[XS] != "Unassigned_NoFeatures"' \
+        -o "${p}.exon.bam" "${p}.bam.featureCounts.bam" &&
       featureCounts -T "$THREADS" -s1 -F SAF -a "$saf" \
         -o "${p}.intron.feature.tsv" -R BAM "${p}.nofeature.bam" &&
       mv "${p}.intron.feature.tsv.summary" "$MAPPING_JOB_FC_INTRON_SUMMARY" &&
