@@ -27,6 +27,16 @@ Gene names in the tables (from the biomart cache of the genome):
   DEGCluster_gene_for_ora, and gene_name in PCA_rlogTop / DEGCluster_profile.
   gene_name is the gene ID itself when biomart has no name for it.
 
+Size factors:
+  DESeq2's standard median-of-ratios (estimateSizeFactors(type = "ratio")).
+  Library-size normalization (total UMI per sample) is used instead only when
+  median-of-ratios fails (error) or does not track sequencing depth
+  (degenerate, e.g. all size factors exactly 1 while depths differ).
+  The method used is recorded as size_factor_method__<genome> (ratio /
+  libsize) in summary/analysis_params.tsv, with the reason as
+  size_factor_fallback__<genome> (error / degenerate) when it switched,
+  and is shown in the report's Methods.
+
 Prerequisite:
   Target genome must be registered with:
   pic manage-biomart --register

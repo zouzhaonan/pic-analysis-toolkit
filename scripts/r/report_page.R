@@ -515,22 +515,38 @@ build_overview_section <- function(run, genome, pre_steps = list(), extra_tools 
     ' HISAT2 defaults (<code>--score-min L,0,-0.2</code>) were used.'
   }
 
-  # 実際に採用したサイズ因子の方法を反映する。UMI カウントが極端に疎な場合、
-  # poscounts は深度差を検出できないためライブラリサイズ正規化にフォールバックする。
+  # 実際に採用したサイズ因子の方法を反映する (deseq2_data.R の pic_set_size_factors)。
+  # 既定は ratio (DESeq2 標準の median-of-ratios)。ratio が error か退化 (深度を反映しない) のときは
+  # libsize (総 UMI) に切り替わり、その理由が size_factor_fallback__<genome> に残る。
   # genome 別キーを優先し、旧出力 (genome 非依存キー) にはフォールバックする。
+  # キーの無い旧出力は poscounts の時代のものなので poscounts と表示する。
   sf_method <- pic_param(params, paste0("size_factor_method__", genome),
                          pic_param(params, "size_factor_method", "poscounts"))
+  sf_fallback <- pic_param(params, paste0("size_factor_fallback__", genome), "")
   blind_disp <- identical(pic_param(params, paste0("dispersion_method__", genome), "group"), "stable_trend")
+  sf_note <- ""
   if (identical(sf_method, "libsize")) {
     sf_label <- "library-size"
+    why <- switch(sf_fallback,
+      error = "median-of-ratios size factors could not be computed",
+      degenerate = "median-of-ratios size factors did not track sequencing depth",
+      "")
+    sf_note <- if (nzchar(why)) {
+      paste0(' Size factors were set from total UMI counts because the ', why, '.')
+    } else ""
     sf_code <- paste0(
+if (nzchar(why)) sprintf('<span class="c"># %s -&gt; library-size normalization</span>\n', why) else '',
 'lib &lt;- colSums(counts(dds))\n',
 'sizeFactors(dds) &lt;- lib / exp(mean(log(lib)))\n',
 if (blind_disp) '' else 'dds &lt;- DESeq(dds)\n')
-  } else {
+  } else if (identical(sf_method, "poscounts")) {
     sf_label <- "poscounts"
     sf_code <- if (blind_disp) 'dds &lt;- estimateSizeFactors(dds, type = "poscounts")\n'
                else 'dds &lt;- DESeq(dds, sfType = "poscounts")\n'
+  } else {
+    sf_label <- "median-of-ratios"
+    sf_code <- if (blind_disp) 'dds &lt;- estimateSizeFactors(dds)  <span class="c"># median-of-ratios (type = "ratio")</span>\n'
+               else 'dds &lt;- DESeq(dds)  <span class="c"># median-of-ratios size factors (sfType = "ratio")</span>\n'
   }
   # n = 1 の Wald 検定で使った mu の下限 (deseq2_data.R の fit_deseq)。記録の無い旧出力は既定 0.5。
   wald_minmu <- suppressWarnings(as.numeric(pic_param(params, paste0("wald_minmu__", genome), "0.5")))
@@ -660,7 +676,7 @@ else 'dds &lt;- nbinomWaldTest(dds)\n')
       desc = paste0('Join the per-sample UMI counts into a genes&times;samples matrix and run <code>DESeq2</code>: ',
                     '<code>', html_escape(ds_design), '</code> design, <b>', sf_label, '</b> size factors, ',
                     'all pairwise group contrasts, DEGs at <code>padj&nbsp;&lt;&nbsp;0.1</code>.',
-                    blind_desc, batch_desc, batch_vis, ei_desc),
+                    sf_note, blind_desc, batch_desc, batch_vis, ei_desc),
       code = code_block(paste0(
 '<span class="c"># R</span>\n',
 'grp &lt;- c("Cntl_Nega","Cntl_Nega","Cntl_Nega", "Cntl_Posi","Cntl_Posi","Cntl_Posi", ...)  <span class="c"># one per sample</span>\n',

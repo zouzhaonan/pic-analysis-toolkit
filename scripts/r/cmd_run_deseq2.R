@@ -39,8 +39,17 @@ write_fit_outputs <- function(args, deg_dir, mat, fit, contrasts, e2g, label, de
     args$out_dir, paste0("size_factor_method__", args$genome),
     if (exists("pic_size_factor_method", envir = globalenv())) {
       get("pic_size_factor_method", envir = globalenv())
-    } else "poscounts"
+    } else "ratio"
   )
+  # libsize に切り替えた理由 (error / degenerate)。ratio のままなら行を置かない (前の実行の記録は消す)。
+  sf_fallback <- if (exists("pic_size_factor_fallback", envir = globalenv())) {
+    get("pic_size_factor_fallback", envir = globalenv())
+  } else ""
+  if (nzchar(sf_fallback)) {
+    pic_write_analysis_param(args$out_dir, paste0("size_factor_fallback__", args$genome), sf_fallback)
+  } else {
+    pic_remove_analysis_params(args$out_dir, paste0("size_factor_fallback__", args$genome))
+  }
   pic_write_analysis_param(
     args$out_dir, paste0("dispersion_method__", args$genome),
     if (exists("pic_dispersion_method", envir = globalenv())) {

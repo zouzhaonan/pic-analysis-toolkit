@@ -167,24 +167,34 @@ format_contrast_label <- function(numerator, denominator) {
 
 # サイズ因子を推定して dds に設定する。
 #
-# 既定は poscounts (ゼロが多いカウントに対する DESeq2 の推奨)。ただし UMI カウントが
-# 極端に疎な場合 (大半の遺伝子が 1-2 カウント) に破綻する。深いライブラリは
-# 「遺伝子あたりのカウントが増える」のではなく「検出遺伝子数が増える」形で深くなるため、
-# 「正の値を持つ遺伝子における比の中央値」が全サンプルで 1 になり、深度差を検出できない。
-# その状態では normalizedCountTable が生カウントと同一になり、深いサンプルほど
-# 高発現に見えるという系統的なバイアスが全遺伝子に入る。
-# ここでは退化を検知し、ライブラリサイズ正規化にフォールバックする。
+# 既定は DESeq2 標準の ratio (median-of-ratios, estimateSizeFactors(type = "ratio"))。
+# 次のどちらかのときだけ、機械的にライブラリサイズ (総 UMI) 正規化に切り替える。
+#   - error: ratio が計算できない (全遺伝子のどこかの検体に 0 がある等で error、
+#     または非有限・0 以下の値が出た)。
+#   - degenerate: サイズ因子が深度差を反映していない (下の退化の検知に当たった)。
+#     例: 2 検体・浅い UMI で同じカウントどうしの遺伝子が多いと、比の中央値が 1 の塊に
+#     落ちて全検体ちょうど 1 になる。その状態では normalizedCountTable が生カウントと
+#     同一になり、深いサンプルほど高発現に見えるバイアスが全遺伝子に入る。
+# 以前の既定 poscounts は使わない。検出遺伝子数の多い検体ほど sf が小さく出て、比較の
+# log2FC 全体が片寄るため (2026-12-16 の 30 件の比較で、ずれの中央値 ratio 0.075 / poscounts 0.346)。
 pic_set_size_factors <- function(dds) {
   lib <- colSums(DESeq2::counts(dds))
   lib <- pmax(lib, 1)
 
+  ratio_err <- NULL
   sf <- tryCatch(
-    DESeq2::sizeFactors(DESeq2::estimateSizeFactors(dds, type = "poscounts")),
-    error = function(err) NULL
+    DESeq2::sizeFactors(DESeq2::estimateSizeFactors(dds, type = "ratio")),
+    error = function(err) {
+      ratio_err <<- conditionMessage(err)
+      NULL
+    }
   )
+  if (is.null(ratio_err) && (is.null(sf) || any(!is.finite(sf)) || any(sf <= 0))) {
+    ratio_err <- "サイズ因子に非有限または 0 以下の値"
+  }
 
-  degenerate <- is.null(sf) || any(!is.finite(sf)) || any(sf <= 0)
-  if (!degenerate && length(sf) >= 2) {
+  degenerate <- FALSE
+  if (is.null(ratio_err) && length(sf) >= 2) {
     # サイズ因子が深度差をどれだけ追随できているかで判定する。
     # 正常なら log(sizeFactor) は log(ライブラリサイズ) と同程度にばらつく。
     # 退化していると、深度が何倍違ってもサイズ因子はほぼ動かない。
@@ -196,21 +206,33 @@ pic_set_size_factors <- function(dds) {
       (sd_sf < 1e-8 || (sd_lib > 0.1 && sd_sf < 0.2 * sd_lib))
   }
 
-  if (degenerate) {
-    sf_ratio <- if (is.null(sf)) NA_real_ else max(sf) / min(sf)
+  reason <- ""
+  if (!is.null(ratio_err)) {
+    reason <- "error"
     message(
-      "[WARN] poscounts のサイズ因子がライブラリ深度を反映していません ",
-      sprintf("(sizeFactor 比 %.2f / ライブラリサイズ比 %.2f)。",
-              sf_ratio, max(lib) / min(lib)),
-      "ライブラリサイズ正規化にフォールバックします。"
+      "[WARN] ratio (median-of-ratios) のサイズ因子を計算できません (",
+      gsub("[[:space:]]+", " ", trimws(ratio_err)), ")。",
+      "ライブラリサイズ正規化に切り替えます。"
     )
-    sf <- lib / exp(mean(log(lib)))
+  } else if (degenerate) {
+    reason <- "degenerate"
+    message(
+      "[WARN] ratio (median-of-ratios) のサイズ因子がライブラリ深度を反映していません ",
+      sprintf("(sizeFactor 比 %.2f / ライブラリサイズ比 %.2f)。",
+              max(sf) / min(sf), max(lib) / min(lib)),
+      "ライブラリサイズ正規化に切り替えます。"
+    )
   }
+  method <- if (nzchar(reason)) "libsize" else "ratio"
+  if (nzchar(reason)) sf <- lib / exp(mean(log(lib)))
+  message(sprintf("[INFO] size factor method: %s%s (sizeFactor %s)",
+                  method, if (nzchar(reason)) paste0(" (fallback: ", reason, ")") else "",
+                  paste(sprintf("%.3f", sf), collapse = ", ")))
 
-  # 実際に採用した方法を記録する (HTML レポートの Materials & Methods が参照する)。
-  assign("pic_size_factor_method",
-         if (degenerate) "libsize" else "poscounts",
-         envir = globalenv())
+  # 実際に採用した方法と、切り替えた理由を記録する
+  # (summary/analysis_params.tsv と HTML レポートの Materials & Methods が参照する)。
+  assign("pic_size_factor_method", method, envir = globalenv())
+  assign("pic_size_factor_fallback", reason, envir = globalenv())
 
   DESeq2::sizeFactors(dds) <- sf
   dds
@@ -330,7 +352,7 @@ build_deseq_dds <- function(mat, def, covariates = character(0)) {
   )
   S4Vectors::metadata(dds)$pic_group_code <- stats::setNames(levels_code, levels_orig)
   # サイズ因子を先に確定させる (退化時はライブラリサイズにフォールバック)。
-  # 設定済みなら DESeq() は再推定しないため sfType は渡さない。
+  # 設定済みなら DESeq() はサイズ因子を再推定しない。
   dds <- pic_set_size_factors(dds)
 
   list(dds = dds, label = label_df)
@@ -884,7 +906,7 @@ pic_split_count_dirs <- function(count_dir, def) {
 # 1 つの表 (エキソンだけ・イントロンだけ) で、合算と同じ design・比較の DESeq2 を流す。
 # サイズ因子はその表だけで決める。合算の記録 (pic_size_factor_method など) は書き換えない。
 pic_fit_part_stats <- function(count_dir, def, contrasts, e2g, covariates, threads = 1L, mem_gb = Inf) {
-  keys <- c("pic_size_factor_method", "pic_dispersion_method", "pic_wald_minmu")
+  keys <- c("pic_size_factor_method", "pic_size_factor_fallback", "pic_dispersion_method", "pic_wald_minmu")
   saved <- mget(keys, envir = globalenv(), ifnotfound = list(NULL))
   on.exit(for (k in keys) {
     if (is.null(saved[[k]])) suppressWarnings(rm(list = k, envir = globalenv())) else assign(k, saved[[k]], envir = globalenv())
