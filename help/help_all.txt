@@ -31,11 +31,13 @@ Optional options:
   --jobs <n>                 Number of samples mapped at the same time in the
                              mapping step (default: 1). Total threads during
                              mapping = jobs x threads. A single job hardly gets
-                             faster above 8 threads; raise --jobs instead.
+                             faster above 8 threads; raise --jobs instead
+                             (each job loads its own STAR index, about 30 GB of
+                             memory for human or mouse).
   --demux-fastq-dir <dir>    Use already-demultiplexed/classified FASTQ (skips demux).
                              Each sample is read from <dir>/<sample>.fastq.gz
-  --covariate <column>       Add a sample-sheet column (e.g. donor) to the DESeq2
-                             design as a covariate: ~ <column> + group (repeatable
+  --covariate <column>       Add a sample-sheet column (e.g. donor) to the
+                             statistical design as a covariate: ~ <column> + group (repeatable
                              or comma-separated). The column needs a header after
                              "group" in the sample sheet (example below); it is
                              checked before mapping starts. Default: none
@@ -50,6 +52,13 @@ Optional options:
                              cDNA / 3'-fragment references are skipped
                              automatically (gene bodies shorter than the flank),
                              so this is only needed to disable it elsewhere.
+  --pipeline <name>          standard (default) or legacy.
+                             standard  cutadapt -> STAR -> featureCounts ->
+                                       UMI-tools; statistics with edgeR
+                             legacy    Trim Galore -> HISAT2 -> featureCounts ->
+                                       UMI-tools; statistics with DESeq2. The
+                                       previous pipeline, kept only for checks
+                                       during the transition (to be removed).
   --count-mode <mode>        How reads are assigned to genes (default: exon)
                              exon        reads overlapping exons (featureCounts
                                          -t exon -g gene_id)
@@ -70,21 +79,18 @@ Optional options:
                              Use only for libraries built with the two segments
                              swapped; with the wrong setting demux matches almost
                              nothing and samples come out near-empty.
+
+Only with --pipeline legacy:
   --hisat2-score-min <spec>  hisat2 --score-min (default: L,0,-1)
-                             pic defaults to L,0,-1 because PIC Read2 starts with
-                             the RT primer's random hexamer (non-templated by
-                             design); hisat2's own default L,0,-0.2 cannot afford
-                             to soft-clip it. Pass L,0,-0.2 to restore it.
   --hisat2-very-sensitive    Add --very-sensitive to hisat2 (default: off)
-                             Not recommended: same yield as the default
-                             --score-min at ~4x the runtime.
 
 Output layout:
   <out-dir>/                 mapping artifacts (counts, bam, bw ...)
   <out-dir>/summary/         summary tables (mapping_sum, deftable,
                              aggregate_profile, analysis_params)
-  <out-dir>/deseq2/          DESeq2 results (genome encoded in the file names as
-                             <run>_<genome>, not in subdirectories)
+  <out-dir>/deseq2/          statistics and result tables (genome encoded in
+                             the file names as <run>_<genome>, not in
+                             subdirectories)
   <out-dir>/enrich/          ORA/GSEA results (same naming)
   <out-dir>/report_<run>_<genome>.html  interactive HTML report per genome
 

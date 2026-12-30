@@ -19,9 +19,14 @@ requirements:
   run:
     - bash =5.2.37
     - pigz =2.8
+    - cutadapt =5.2
+    # osx-arm64 の STAR はどの build も samtools 1.23.1 と違う系の htslib を求め、環境を作れない。
+    # Mac のパッケージには入れない (Mac では --pipeline legacy を使う)。
+    - star =2.7.11b  # [linux]
+    # --pipeline legacy だけが使う (やめるときに消す): trim-galore, hisat2
     - trim-galore =0.6.10
-    - seqkit =2.13.0
     - hisat2 =2.2.1
+    - seqkit =2.13.0
     - samtools =1.23.1
     - subread =2.1.1
     - umi_tools =1.1.6
@@ -58,6 +63,8 @@ requirements:
     - bioconductor-org.hs.eg.db =3.20.0
     - bioconductor-org.mm.eg.db =3.20.0
     - bioconductor-deseq2 =1.46.0
+    - bioconductor-edger =4.4.0
+    - r-statmod =1.5.2
     - bioconductor-clusterprofiler =4.14.0
     - bioconductor-degreport =1.42.0
 

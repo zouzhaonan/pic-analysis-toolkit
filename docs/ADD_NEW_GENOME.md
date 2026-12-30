@@ -31,10 +31,11 @@ gunzip -f Rattus_norvegicus.mRatBN7.2.115.gtf.gz
 
 If `curl` stalls or downloaded files are unexpectedly small, your network may be unstable. Re-run the commands above.
 
-## 3. Build HISAT2 index
+## 3. Build STAR index
 
 Compressed `.gz` FASTA/GTF files are not supported as direct input, so confirm they are extracted first.
-HISAT2 index build may take tens of minutes.
+STAR index build may take tens of minutes, and needs about 32-40 GB of memory for a human- or mouse-sized genome (`--star-sa-sparse 2` halves the suffix array).
+The index is written to `$HOME/local/lib/pic/star_index/<genome>/`. To add a STAR index to an already registered genome, use `pic build-star-index --genome <genome>`.
 Also, this step can fail when disk space is low; keep at least several tens of GB free.
 
 ```bash

@@ -1,0 +1,29 @@
+Usage:
+  pic build-star-index --genome <name> [--fasta <path>] [options]
+
+Overview:
+  Add a STAR index to a genome that is already registered. The GTF of the
+  library is used for the splice junctions. GTF, chrom sizes, the registry and
+  the HISAT2 index are not changed.
+
+Required options:
+  --genome <name>          Registered genome name (e.g. mm10, hg38)
+
+Optional options:
+  --fasta <path>           Genome FASTA (uncompressed), the one used when the genome was
+                           registered. Without it, the sequence is taken from the
+                           HISAT2 index of the genome (hisat2-inspect).
+  --threads <int>          Threads for the index build (default: 8)
+  --star-sa-sparse <n>     STAR --genomeSAsparseD (default: 1). 2 halves the
+                           suffix array: less memory and disk, slower mapping
+  --star-ram-gb <n>        Upper limit of memory STAR may use for the build
+                           (--limitGenomeGenerateRAM, default: 48). Human and
+                           mouse need about 32-40 GB; larger genomes need more
+
+Output:
+  <PIC_LIB>/star_index/<genome>/   (written under another name and renamed when
+                                    complete; an existing index is never
+                                    overwritten)
+
+Example:
+  pic build-star-index --genome mm10 --threads 16

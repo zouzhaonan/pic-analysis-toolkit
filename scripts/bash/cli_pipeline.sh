@@ -49,7 +49,7 @@ pipeline_downstream_genome() {
   # 平坦化後の DEG サブフォルダは suffix 付き (DEG_<proj>/DEGCluster_<proj>/)。
   local deg_clusters="${deseq2_out}/DEG_${project}/DEGCluster_${project}/DEGCluster_gene_for_ora_${project}.csv"
   local de_args=(--deftable "$deftable" --count-dir "$COUNTS_DIR" --genome "$g" --out-dir "$deseq2_out" --threads "$THREADS")
-  # --covariate (pic all に指定したときだけ。PIPELINE_DESEQ2_ARGS) は fit / rlog / cluster のすべてに渡す
+  # --covariate (指定したときだけ) と --pipeline (PIPELINE_DESEQ2_ARGS) は fit / rlog / cluster のすべてに渡す
   de_args+=(${PIPELINE_DESEQ2_ARGS[@]+"${PIPELINE_DESEQ2_ARGS[@]}"})
   local fit_pid rlog_pid gsea_pid rc=0
 
@@ -106,7 +106,7 @@ pipeline_downstream_genome() {
 #   pipeline_run_downstream <no_aggregate 0|1> <no_report 0|1> <genome...>
 # OUTPUT_DIR・RUN_NAME・DEFTABLE_DIR・COUNTS_DIR・THREADS・PIC_R_DIR を使う。
 # PIPELINE_REPORT_ARGS (配列。任意) は pic report にそのまま足す (--rin-run-dir など)。
-# PIPELINE_DESEQ2_ARGS (配列。任意) は pic deseq2 の各部分にそのまま足す (--covariate)。
+# PIPELINE_DESEQ2_ARGS (配列。任意) は pic deseq2 の各部分にそのまま足す (--covariate・--pipeline)。
 pipeline_run_downstream() {
   # --- Step 2-5: aggregate / deseq2 / enrich / report を依存関係の順に流す ---
   # 1 本で回る段が続かないよう、待たなくてよいものは同時に走らせる:
@@ -196,13 +196,14 @@ run_pipeline_subcommand() {
 
   local sample_sheet="" raw_fastq_dir="" run_name="" out_dir="" demux_fastq_dir=""
   local run_name_set=0 no_report=0 no_aggregate=0 barcode_first=0
-  local hisat2_very_sensitive=0 hisat2_score_min="" count_mode=""
+  local count_mode="" pipeline="$PIC_DEFAULT_PIPELINE"
+  local legacy_args=()   # hisat2 のオプション (--pipeline legacy だけ。mapping にそのまま渡す)
   # 既定は pic mapping と同じ (threads=PIC_DEFAULT_THREADS, jobs=1)。
   # 指定がなければ mapping に渡さず、mapping 側の既定に任せる。
   local threads="" jobs=""
   # pic report に渡す RIN の引数 (pipeline_run_downstream が読む)
   PIPELINE_REPORT_ARGS=()
-  # pic deseq2 に渡す --covariate (pipeline_run_downstream が読む)
+  # pic deseq2 に渡す --covariate と --pipeline (pipeline_run_downstream が読む)
   PIPELINE_DESEQ2_ARGS=()
   local covariates=()
 
@@ -258,12 +259,17 @@ run_pipeline_subcommand() {
       barcode_first=1
       shift
       ;;
+    --pipeline)
+      pipeline="${2:-}"
+      validate_pipeline_name "$pipeline"
+      shift 2
+      ;;
     --hisat2-very-sensitive)
-      hisat2_very_sensitive=1
+      legacy_args+=("$1")
       shift
       ;;
     --hisat2-score-min)
-      hisat2_score_min="${2:-}"
+      legacy_args+=("$1" "${2:-}")
       shift 2
       ;;
     --count-mode)
@@ -284,7 +290,7 @@ run_pipeline_subcommand() {
       ;;
     *)
       handle_error "Unknown option: $1"
-      handle_error "pic all のオプション: --sample-sheet / --raw-fastq-dir / --demux-fastq-dir / --run-name / --out-dir / --threads / --jobs / --covariate / --no-report / --no-aggregate / --rin-run-dir / --rin-pc-dir / --rin-pc-hs-dir / --hisat2-score-min / --hisat2-very-sensitive / --count-mode"
+      handle_error "pic all のオプション: --sample-sheet / --raw-fastq-dir / --demux-fastq-dir / --run-name / --out-dir / --threads / --jobs / --covariate / --no-report / --no-aggregate / --rin-run-dir / --rin-pc-dir / --rin-pc-hs-dir / --count-mode / --pipeline"
       handle_error "詳細な調整が必要な場合は deseq2 / enrich を個別に実行してください。"
       exit 1
       ;;
@@ -319,12 +325,8 @@ run_pipeline_subcommand() {
   if [[ "$run_name_set" = 1 ]]; then
     mapping_args+=(--run-name "$run_name")
   fi
-  if [[ "$hisat2_very_sensitive" = 1 ]]; then
-    mapping_args+=(--hisat2-very-sensitive)
-  fi
-  if [[ -n "$hisat2_score_min" ]]; then
-    mapping_args+=(--hisat2-score-min "$hisat2_score_min")
-  fi
+  mapping_args+=(--pipeline "$pipeline" ${legacy_args[@]+"${legacy_args[@]}"})
+  PIPELINE_DESEQ2_ARGS+=(--pipeline "$pipeline")
   if [[ -n "$count_mode" ]]; then
     mapping_args+=(--count-mode "$count_mode")
   fi

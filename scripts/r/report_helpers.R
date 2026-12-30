@@ -241,12 +241,12 @@ file_desc <- function(rel) {
   if (grepl("^xenograft_classify_summary", b)) return("Xenograft read classification summary (per-sample genome split: graft/host/both/neither/ambiguous).")
   if (grepl("^mapping_sum", b)) return("Per-sample mapping/QC summary (read fate, total reads, UMIs, genes).")
   if (grepl("^sample_sheet", b)) return("Input sample sheet (fastq prefix, barcode, sample, group).")
-  if (grepl("^deftable", b)) return("DESeq2 definition table (count prefix, sample, group).")
+  if (grepl("^deftable", b)) return("Sample definition table (count prefix, sample, group).")
   if (grepl("^Num_UMIs_genes", b)) return("Per-sample UMI and detected-gene counts.")
   if (grepl("^UMI_count", b)) return("Raw UMI count matrix (genes × samples).")
-  if (grepl("^normalizedCountTable", b)) return("DESeq2 size-factor normalized counts (genes × samples).")
+  if (grepl("^normalizedCountTable", b)) return("Size-factor normalized counts (genes × samples).")
   if (grepl("^DEG_normalizedCountTable", b)) return("Normalized counts restricted to DEGs (heatmap input).")
-  if (grepl("^stats", b)) return("DESeq2 differential-expression statistics for all contrasts.")
+  if (grepl("^stats", b)) return("Differential-expression statistics for all contrasts.")
   if (grepl("^correlation_covadj_", b)) return("Sample-to-sample correlation matrix, covariate effect removed.")
   if (grepl("^correlation", b)) return("Sample-to-sample correlation matrix.")
   if (grepl("PCA_RegLog_covadj_", b)) return("PCA sample coordinates (regularized-log transform), covariate effect removed.")
@@ -694,7 +694,7 @@ pic_covadj_views <- function(raw_html, adj_html, covariates = NULL) {
     '<button class="pic-subtabbtn pic-covsel-btn" type="button" data-covsel="adj">%s effect removed</button></nav>'),
     html_escape(lab))
   note <- sprintf(paste0(
-    '<p class="pic-note"><b>Uncorrected / %s effect removed:</b> the DESeq2 design includes %s as a covariate. ',
+    '<p class="pic-note"><b>Uncorrected / %s effect removed:</b> the statistical design includes %s as a covariate. ',
     '&ldquo;%s effect removed&rdquo; shows the same view after removing the %s effect with ',
     '<code>limma::removeBatchEffect</code> (group differences kept); the DEG statistics are the same in both.</p>'),
     html_escape(lab), html_escape(nm), html_escape(lab), html_escape(nm))

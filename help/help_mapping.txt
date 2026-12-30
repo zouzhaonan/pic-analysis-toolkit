@@ -3,13 +3,16 @@ Usage:
 
 Overview:
   Run the full primary RNA workflow:
-  demux -> filter primer-derived reads -> map -> count-umi -> summarize-map
+  demux -> filter primer-derived reads -> trim -> map -> count-umi -> summarize-map
   -> generate-bigwig
 
   Reads whose cDNA part is the RT primer itself (<barcode> followed by a poly-T
   stretch, i.e. primer dimers) are always removed before mapping. They otherwise
   pile up as a handful of barcode-specific phantom genes. Typically ~1% of reads;
   assigned counts, UMIs and detected genes are unaffected.
+
+  The genome needs a STAR index (<PIC_LIB>/star_index/<genome>/). Add one to an
+  already registered genome with `pic build-star-index --genome <name>`.
 
 Required options:
   --out-dir <dir>            Output directory
@@ -36,13 +39,19 @@ Optional options:
                              jobs x threads (e.g. --jobs 4 --threads 8 = 32).
                              A single job hardly gets faster above 8 threads;
                              on a machine with more cores, raise --jobs rather
-                             than --threads. Each job loads its own hisat2
-                             index, so memory also grows with --jobs.
+                             than --threads. Each job loads its own STAR
+                             index (about 30 GB of memory for human or mouse),
+                             so raise --jobs only when memory allows it.
   --run-name <name>          Run name suffix for output files (default: random 8 chars)
   --demux-fastq-dir <dir>    Directory containing already-demultiplexed FASTQ files
   --simulation               Run in simulation mode (default: off)
-  --hisat2-very-sensitive    Add --very-sensitive to hisat2 (default: off)
-                             (= --bowtie2-dp 2 -k 50 --score-min L,0,-1)
+  --pipeline <name>          standard (default) or legacy.
+                             standard  cutadapt -> STAR -> featureCounts ->
+                                       UMI-tools; statistics with edgeR
+                             legacy    Trim Galore -> HISAT2 -> featureCounts ->
+                                       UMI-tools; statistics with DESeq2. The
+                                       previous pipeline, kept only for checks
+                                       during the transition (to be removed).
   --count-mode <mode>        How reads are assigned to genes (default: exon)
                              exon        reads overlapping exons (featureCounts
                                          -t exon -g gene_id)
@@ -63,14 +72,10 @@ Optional options:
                              Use only for libraries built with the two segments
                              swapped; with the wrong setting demux matches almost
                              nothing and samples come out near-empty.
+
+Only with --pipeline legacy:
   --hisat2-score-min <spec>  hisat2 --score-min (default: L,0,-1)
-                             pic defaults to L,0,-1 because PIC Read2 starts with
-                             the RT primer's random hexamer (non-templated by
-                             design); hisat2's own default L,0,-0.2 cannot afford
-                             to soft-clip it. Measured: unmapped 38-45% -> 1.3-1.7%,
-                             UMI 2.4-2.8x. Pass L,0,-0.2 to restore hisat2's default.
-                             Preferred over --hisat2-very-sensitive: same yield at
-                             ~1/4 the runtime and half the multi-mapping reads.
+  --hisat2-very-sensitive    Add --very-sensitive to hisat2 (default: off)
 
 Per-sample mode (requires --demux-fastq-dir; not with --simulation):
   --sample <name>            Process only this sample: filter -> trim -> map ->
@@ -85,7 +90,9 @@ Per-sample mode (requires --demux-fastq-dir; not with --simulation):
                              summary/analysis_params.tsv, the deftables and
                              mapping_sum, and gzip counts/. The outputs are the
                              same as a normal `pic mapping`. Fails (exit 1) and
-                             lists the samples without .done otherwise.
+                             lists the samples without .done otherwise, or the
+                             samples processed with another --count-mode or
+                             --pipeline.
   --resume                   Like a normal run, but keep finished samples
                              (log/<name>.done) and process only the rest
                              (--jobs at a time), then --collect. Use it to

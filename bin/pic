@@ -37,6 +37,10 @@ source "${PIC_BASH_DIR}/core_validate.sh"
 # shellcheck source=/dev/null
 source "${PIC_BASH_DIR}/core_genome_registry.sh"
 
+# --pipeline legacy の hisat2 の部分 (移行の間だけ)
+# shellcheck source=/dev/null
+source "${PIC_BASH_DIR}/legacy_hisat2.sh"
+
 # shellcheck source=/dev/null
 source "${PIC_BASH_DIR}/cmd_build_genome.sh"
 # shellcheck source=/dev/null
@@ -130,6 +134,13 @@ main() {
         require_runtime_lib_dir
       fi
       run_build_genome_subcommand "$@"
+      ;;
+    build-star-index)
+      debug_log "Dispatch subcommand=${subcommand} args=$*"
+      if ! args_request_help "$@"; then
+        require_runtime_lib_dir
+      fi
+      run_build_star_index_subcommand "$@"
       ;;
     build-xenograft-index)
       debug_log "Dispatch subcommand=${subcommand} args=$*"

@@ -57,7 +57,7 @@ show_help_for_subcommand() {
   cat "$help_file"
 
   case "$subcommand" in
-    all|mapping|build-genome)
+    all|mapping|build-genome|build-star-index)
       echo
       print_registered_pic_genomes
       ;;

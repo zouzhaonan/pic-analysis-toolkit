@@ -3,7 +3,8 @@ Usage:
 
 Subcommands:
   (Preparation)
-    build-genome            Build HISAT2 index and register genome references
+    build-genome            Build STAR index and register genome references
+    build-star-index        Add a STAR index to a registered genome
     build-xenograft-index   Build and register a xengsort index (host/graft)
 
   (End-to-end)
@@ -16,9 +17,9 @@ Subcommands:
 
   (Statistical Analysis)
     manage-biomart   List/register biomart datasets and cache
-    deseq2           Run DESeq2 analysis
+    deseq2           Run differential expression analysis (edgeR)
     enrich           Run ORA/GSEA enrichment analysis
-    chipatlas        Run ChIP-Atlas EA/PAGE on DDBJ WABI from DESeq2 outputs
+    chipatlas        Run ChIP-Atlas EA/PAGE on DDBJ WABI from deseq2 outputs
     plot-expression  Plot expression of selected genes
     aggregate        Gene-body (TSS-TES) aggregation / metagene plots
 

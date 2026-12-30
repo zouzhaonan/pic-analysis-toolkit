@@ -31,15 +31,19 @@ Download the latest `pic-channel.zip` from the [Download Page](https://github.co
 | 場所 / Location | 中身 / Contents |
 | --- | --- |
 | `summary/` | mapping_sum, deftable, aggregate_profile |
-| `deseq2/` | DESeq2 の結果 / DESeq2 results (`stats_<run>_<genome>.csv`, `DEG_<run>_<genome>/` ...) |
+| `deseq2/` | 検定の結果 / statistics (`stats_<run>_<genome>.csv`, `DEG_<run>_<genome>/` ...) |
 | `enrich/` | ORA/GSEA の結果 / ORA/GSEA results (`ORA/<method>/`, `GSEA/<method>/`) |
 | `report_<run>_<genome>.html` | 自己完結の HTML レポート / self-contained HTML report |
 
 レポートの RIN タブは、使う TapeStation の泳動フォルダを `pic report --rin-run-dir <dir>`（複数可）で渡したときだけ出ます。ポジティブコントロールは `--rin-pc-dir` / `--rin-pc-hs-dir` で渡します。pic はフォルダを探しません（`pic all` にも同じ引数を渡せます）。/ The RIN tab appears only when the TapeStation run folder(s) are given with `pic report --rin-run-dir <dir>` (repeatable); positive controls are given with `--rin-pc-dir` / `--rin-pc-hs-dir`. pic does not search for them (`pic all` accepts the same options).
 
+## 解析の流れ / Pipeline (`--pipeline`)
+
+既定は cutadapt → STAR → featureCounts（同じ向きの exon）→ UMI-tools で数え、edgeR（quasi-likelihood）で検定します。反復の無い比較（n = 1）だけは DESeq2 で計算します。ゲノムごとに STAR index（`<PIC_LIB>/star_index/<genome>/`）が要ります。登録済みのゲノムには `pic build-star-index --genome <name>` で足せます。整列にはヒト・マウスで約 30 GB のメモリを使います。以前の流れ（Trim Galore → HISAT2 → DESeq2）は、移行の間の確認用に `--pipeline legacy` で残しています（今後やめる予定）。/ By default reads are processed with cutadapt → STAR → featureCounts (exons on the same strand) → UMI-tools and tested with edgeR (quasi-likelihood); only comparisons without replicates (n = 1) use DESeq2. Each genome needs a STAR index (`<PIC_LIB>/star_index/<genome>/`); add one to a registered genome with `pic build-star-index --genome <name>`. Mapping needs about 30 GB of memory for human or mouse. The previous pipeline (Trim Galore → HISAT2 → DESeq2) is kept as `--pipeline legacy` for checks during the transition and will be removed.
+
 ## 共変量 / Covariates (`--covariate`)
 
-DESeq2 の design は既定で `~group` です。ドナーなどの共変量を入れたいときだけ、`pic deseq2` / `pic all` に `--covariate <列>`（繰り返し・カンマ区切り可）を渡します。例: `--covariate donor` で design は `~donor + group` になります（比較は従来どおり group の全ペア）。列はサンプルシートの `group` の後ろに見出し付きで置きます。指定した design はレポートの Materials & Methods に出ます。群名には `+` `-` も使えます。詳細は `pic deseq2 --help` / `pic all --help`。 / The DESeq2 design is `~group` by default. Pass `--covariate <column>` (repeatable or comma-separated) to `pic deseq2` / `pic all` only when you want a covariate such as donor; e.g. `--covariate donor` gives `~donor + group` (contrasts remain all group pairs). Put the column after `group` in the sample sheet with a header. The design used is shown in the report's Materials & Methods. Group names may contain `+` and `-`. See `pic deseq2 --help` / `pic all --help`.
+検定の design は既定で `~group` です。ドナーなどの共変量を入れたいときだけ、`pic deseq2` / `pic all` に `--covariate <列>`（繰り返し・カンマ区切り可）を渡します。例: `--covariate donor` で design は `~donor + group` になります（比較は従来どおり group の全ペア）。列はサンプルシートの `group` の後ろに見出し付きで置きます。指定した design はレポートの Materials & Methods に出ます。群名には `+` `-` も使えます。詳細は `pic deseq2 --help` / `pic all --help`。 / The design is `~group` by default. Pass `--covariate <column>` (repeatable or comma-separated) to `pic deseq2` / `pic all` only when you want a covariate such as donor; e.g. `--covariate donor` gives `~donor + group` (contrasts remain all group pairs). Put the column after `group` in the sample sheet with a header. The design used is shown in the report's Materials & Methods. Group names may contain `+` and `-`. See `pic deseq2 --help` / `pic all --help`.
 
 ## イントロンも数える / Counting introns (`--count-mode`)
 

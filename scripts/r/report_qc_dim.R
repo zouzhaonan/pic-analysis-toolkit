@@ -48,13 +48,28 @@ read_mapping_sum <- function(path) {
   df
 }
 
-section_mapping_qc <- function(msum, section_id = "qc", heading = "1. Mapping QC", src = "", group_map = NULL, group_pal = NULL) {
+# 数え方 (pic mapping --count-mode) ごとの、No feature と Ambiguous の意味。
+# featureCounts は同じ向き (-s 1) の feature だけを見るので、逆向きや遺伝子の外の読みも No feature に入る。
+pic_count_mode_text <- function(count_mode) {
+  switch(count_mode,
+    genebody = list(nofeature = "overlaps no gene body on the same strand",
+                    ambiguous = "overlaps the gene bodies of several genes on the same strand", note = ""),
+    `exon+intron` = list(nofeature = "overlaps no exon and no intron on the same strand",
+                         ambiguous = "overlaps several genes on the same strand",
+                         note = paste0(" Reads that overlap an exon are <b>Assigned (exon)</b>; ",
+                                       "reads that overlap no exon but an intron are <b>Assigned (intron)</b>.")),
+    list(nofeature = "overlaps no exon on the same strand; includes intronic, antisense and intergenic reads",
+         ambiguous = "overlaps exons of several genes on the same strand", note = ""))
+}
+
+section_mapping_qc <- function(msum, section_id = "qc", heading = "1. Mapping QC", src = "", group_map = NULL, group_pal = NULL, count_mode = "exon") {
   # intron の列は --count-mode exon+intron のときだけある (そのとき assigned はエキソンの分)。
   has_intron <- "intron" %in% colnames(msum)
   fate_cols <- setdiff(names(PIC_FATE_COLORS), if (has_intron) character(0) else "intron")
   have_fate <- all(fate_cols %in% colnames(msum))
   fate_labels <- PIC_FATE_LABELS
   if (has_intron) fate_labels[["assigned"]] <- "Assigned (exon)"
+  mode_text <- pic_count_mode_text(if (has_intron) "exon+intron" else count_mode)
   rd_cap <- paste0(section_id, "_rd_cap")
   sd_cap <- paste0(section_id, "_sd_cap")
   parts <- c(sprintf('<section id="%s"><h2>%s</h2>', section_id, heading))
@@ -67,12 +82,11 @@ section_mapping_qc <- function(msum, section_id = "qc", heading = "1. Mapping QC
     parts <- c(parts,
                sub_head("Read distribution", src_note(src), png_button(rd_cap, "read_distribution")),
                paste0('<p class="pic-note">Each trimmed read is classified into one category: uniquely <b>Assigned</b> to a gene, ',
-                      'or lost as <b>No feature</b> (overlaps no gene), <b>Ambiguous</b> (overlaps several genes), ',
+                      'or lost as <b>No feature</b> (', mode_text$nofeature, '), <b>Ambiguous</b> (', mode_text$ambiguous, '), ',
                       '<b>Multi-mapping</b>, or <b>Unmapped</b>. A too-low Assigned fraction &mdash; a large ',
                       '<b>No feature</b> / <b>Ambiguous</b> / <b>Unmapped</b> share &mdash; flags a poor-quality sample. ',
                       'Bars are scaled to 100% so samples are comparable regardless of depth.',
-                      if (has_intron) paste0(' Reads overlapping no exon are counted on introns: <b>Assigned (intron)</b>; ',
-                                             '<b>No feature</b> is then reads overlapping neither.') else '',
+                      mode_text$note,
                       '</p>'),
                sprintf('<div class="pic-capbox" id="%s">', rd_cap))
     # 目盛り (0-100%)

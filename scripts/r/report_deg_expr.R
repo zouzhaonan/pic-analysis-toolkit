@@ -84,7 +84,7 @@ build_contrast_plots <- function(reg, stats, deg_counts, fdr, id_prefix = "", st
     base <- suppressWarnings(as.numeric(cs$baseMean))
     is_sig <- !is.na(padj) & padj < fdr & !is.na(lfc)
     dir <- ifelse(is_sig & lfc > 0, "up", ifelse(is_sig & lfc < 0, "down", "ns"))
-    # pic deseq2 が exon+intron の表から足した列 (エキソンだけ・イントロンだけの DESeq2 と DEG の分類)
+    # pic deseq2 が exon+intron の表から足した列 (エキソンだけ・イントロンだけの検定と DEG の分類)
     has_ei <- all(c("exon_log2FC", "exon_padj", "intron_log2FC", "intron_padj", "exon_intron_class") %in% colnames(cs))
     # hover の行は文字にしてから渡す (NA を "NA" と出すため)。DEG の点だけに付ける
     # (全遺伝子 × 比較に付けるとレポートが何倍にも大きくなる)。
@@ -129,7 +129,7 @@ build_contrast_plots <- function(reg, stats, deg_counts, fdr, id_prefix = "", st
 
     # ---- Volcano: y=-log10(p-value) 一本化、hover に padj も表示 ----
     keepV <- is.finite(pval) & pval > 0 & is.finite(lfc)
-    # 全遺伝子を描く (間引かない)。p-value が NA (DESeq2 が検定しなかった遺伝子) は置けないので除く。
+    # 全遺伝子を描く (間引かない)。p-value が NA (検定しなかった遺伝子) は置けないので除く。
     idxV <- which(keepV)
     if (length(idxV) > 0) {
       dfV <- data.frame(x = lfc[idxV], y = -log10(pval[idxV]), gene = gene[idxV], dir = dir[idxV],
@@ -150,7 +150,7 @@ build_contrast_plots <- function(reg, stats, deg_counts, fdr, id_prefix = "", st
     }
 
     item_html <- paste0('<div class="pic-ma-vol">', paste(cells, collapse = ""), '</div>')
-    # exon+intron: この比較の DEG を、エキソンだけ・イントロンだけの DESeq2 の結果で分けた数
+    # exon+intron: この比較の DEG を、エキソンだけ・イントロンだけの検定の結果で分けた数
     if (has_ei && any(is_sig)) {
       cls_lv <- c("both", "exon_only", "intron_only", "discordant", "intron_fraction_shift", "weak")
       cls <- as.character(cs$exon_intron_class)[is_sig]

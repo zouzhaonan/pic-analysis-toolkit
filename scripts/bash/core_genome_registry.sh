@@ -99,9 +99,20 @@ register_pic_genome_entry() {
   mv "${map_file}.tmp" "$map_file"
 }
 
-pic_get_hisat2_index_prefix() {
+# STAR index の置き場。<PIC_LIB>/star_index/<genome>/ に STAR が作るファイル
+# (Genome・SA・SAindex・genomeParameters.txt …) がそのまま入る (--genomeDir に渡すディレクトリ)。
+# hisat2 の index (<PIC_LIB>/hisat2_index/<genome>/) とは別の場所なので、既存のライブラリは変わらない。
+pic_get_star_index_dir() {
   local genome_name="$1"
-  printf "%s\n" "$(pic_resolve_lib_dir)/hisat2_index/${genome_name}/genome"
+  printf "%s\n" "$(pic_resolve_lib_dir)/star_index/${genome_name}"
+}
+
+# STAR index がそろっているか (作りかけは置かない。cmd_build_genome.sh が別名で作ってから置き換える)。
+pic_star_index_ready() {
+  local dir="$1" f
+  for f in Genome SA SAindex genomeParameters.txt chrNameLength.txt; do
+    [[ -s "${dir}/${f}" ]] || return 1
+  done
 }
 
 pic_get_gtf_path() {
@@ -203,11 +214,10 @@ pic_is_genome_registered() {
 
 pic_validate_registered_genome() {
   local genome_name="$1"
-  local idx gtf chrom
+  local star_dir gtf chrom
   local map_file
   map_file="$(pic_effective_genome_map_file)"
 
-  idx="$(pic_get_hisat2_index_prefix "$genome_name")"
   gtf="$(pic_get_gtf_path "$genome_name")"
   chrom="$(pic_get_chromsize_path "$genome_name")"
 
@@ -217,9 +227,15 @@ pic_validate_registered_genome() {
     return 1
   fi
 
-  if [[ ! -f "${idx}.1.ht2" && ! -f "${idx}.1.ht2l" ]]; then
-    handle_error "HISAT2 index was not found for '${genome_name}': ${idx}.1.ht2"
-    return 1
+  if [[ "${PIPELINE:-$PIC_DEFAULT_PIPELINE}" = "legacy" ]]; then
+    legacy_validate_hisat2_index "$genome_name" || return 1
+  else
+    star_dir="$(pic_get_star_index_dir "$genome_name")"
+    if ! pic_star_index_ready "$star_dir"; then
+      handle_error "STAR index was not found for '${genome_name}': ${star_dir}"
+      handle_error "Build it with: pic build-star-index --genome ${genome_name} [--fasta <path>]"
+      return 1
+    fi
   fi
 
   if [[ ! -f "$gtf" ]]; then

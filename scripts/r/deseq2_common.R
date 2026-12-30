@@ -3,13 +3,15 @@
 # どのコードも pkg::fn で呼んでいるので、読み込む集合を絞っても結果は変わらない
 # (2026-11-07、pic193_2 / dev035 の出力が改修前と 1 バイトも同じことを確かめた)。
 # 図 (ggplot2 など) と clusterProfiler は deseq2 では使わない (図はレポートが CSV から描く)。
-deseq2_packages_for_part <- function(part = "all") {
+# 標準の流れの fit は edgeR も使う (statmod は glmQLFit(robust = TRUE) が中で使う)。
+deseq2_packages_for_part <- function(part = "all", pipeline = "standard") {
   base <- c("readr", "dplyr", "tidyr", "purrr", "tibble")
-  if (identical(part, "cluster")) base else c(base, "DESeq2")
+  if (identical(part, "cluster")) return(base)
+  c(base, "DESeq2", if (part %in% c("all", "fit") && !identical(pipeline, "legacy")) c("edgeR", "statmod"))
 }
 
-load_required_packages <- function(part = "all") {
-  required_packages <- deseq2_packages_for_part(part)
+load_required_packages <- function(part = "all", pipeline = "standard") {
+  required_packages <- deseq2_packages_for_part(part, pipeline)
   missing_packages <- required_packages[!vapply(required_packages, requireNamespace, logical(1), quietly = TRUE)]
   if (length(missing_packages) > 0) {
     stop(
@@ -33,6 +35,7 @@ parse_deseq2_args <- function(args) {
     fdr = cfg$fdr,
     threads = 1L,
     part = "all",
+    pipeline = "standard",
     mem_gb = NA_character_,
     covariate = character(0)
   )
@@ -133,6 +136,11 @@ parse_deseq2_args <- function(args) {
   defaults$part <- as.character(defaults$part)
   if (!defaults$part %in% c("all", "fit", "rlog", "cluster")) {
     stop("--part must be one of: all, fit, rlog, cluster.", call. = FALSE)
+  }
+  # 統計の流れ。standard = edgeR (反復が無いときだけ DESeq2)、legacy = DESeq2。
+  defaults$pipeline <- as.character(defaults$pipeline)
+  if (!defaults$pipeline %in% c("standard", "legacy")) {
+    stop("--pipeline must be one of: standard, legacy.", call. = FALSE)
   }
   # メモリの上限 (GB)。--mem-gb、無ければ環境変数 PIC_MEM_GB、無ければ制限なし (Inf)。
   mem <- defaults$mem_gb
@@ -343,7 +351,9 @@ deseq2_input_key <- function(args, def) {
   paste(c(unname(tools::md5sum(args$deftable)), args$genome, args$count_dir,
           paste(basename(cf), fi$size, format(as.numeric(fi$mtime), nsmall = 3), sep = ":"),
           # 共変量は指定したときだけ鍵に入れる (指定しないときの鍵は前と同じ)
-          if (length(args$covariates)) paste0("covariates=", paste(args$covariates, collapse = ","))),
+          if (length(args$covariates)) paste0("covariates=", paste(args$covariates, collapse = ",")),
+          # legacy の鍵は前と同じ
+          if (!identical(args$pipeline, "legacy")) paste0("pipeline=", args$pipeline)),
         collapse = "|")
 }
 
@@ -372,7 +382,7 @@ require_part <- function(parts_dir, part, key, args, fdr = NULL) {
   path <- part_marker_path(parts_dir, part)
   fail <- function(why) {
     message(sprintf("[ERROR] pic deseq2 --part %s には、先に --part %s が済んでいる必要があります: %s", args$part, part, why))
-    message(sprintf("[ERROR] 同じ --deftable / --count-dir / --genome / --out-dir / --covariate%s で pic deseq2 --part %s を実行してください。",
+    message(sprintf("[ERROR] 同じ --deftable / --count-dir / --genome / --out-dir / --covariate / --pipeline%s で pic deseq2 --part %s を実行してください。",
                     if (is.null(fdr)) "" else " / --fdr", part))
     quit(save = "no", status = 3)
   }
@@ -380,7 +390,7 @@ require_part <- function(parts_dir, part, key, args, fdr = NULL) {
   x <- readLines(path, warn = FALSE)
   kv <- strsplit(x, "\t", fixed = TRUE)
   get1 <- function(k) { v <- vapply(kv[vapply(kv, `[`, "", 1) == k], `[`, "", 2); if (length(v)) v[[1]] else NA_character_ }
-  if (!identical(get1("key"), key)) fail("入力 (deftable / count ファイル / genome / --covariate) が、その部分を回したときと違います")
+  if (!identical(get1("key"), key)) fail("入力 (deftable / count ファイル / genome / --covariate / --pipeline) が、その部分を回したときと違います")
   if (!is.null(fdr) && !isTRUE(all.equal(as.numeric(get1("fdr")), as.numeric(fdr)))) {
     fail(sprintf("--fdr が違います (%s では %s、今は %s)", part, get1("fdr"), format(fdr)))
   }

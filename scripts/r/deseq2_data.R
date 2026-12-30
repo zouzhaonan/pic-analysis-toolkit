@@ -342,7 +342,7 @@ build_deseq_dds <- function(mat, def, covariates = character(0)) {
     for (cn in cov_names) col_df[[cn]] <- cov_fac[[cn]]
     check_covariate_design(col_df, cov_names, covariates)
     design <- stats::as.formula(paste("~", paste(c(cov_names, "group"), collapse = " + ")))
-    message(sprintf("[INFO] DESeq2 design: %s", pic_design_label(covariates)))
+    message(sprintf("[INFO] design: %s", pic_design_label(covariates)))
   }
 
   dds <- DESeq2::DESeqDataSetFromMatrix(
@@ -891,7 +891,7 @@ build_degpattern_outputs <- function(
 }
 
 # ---------------------------------------------------------------------------
-# pic mapping --count-mode exon+intron の補助: エキソンだけ・イントロンだけの表での DESeq2
+# pic mapping --count-mode exon+intron の補助: エキソンだけ・イントロンだけの表での検定
 # ---------------------------------------------------------------------------
 
 # <count_dir>_exon/ と <count_dir>_intron/ に deftable の全サンプルの表があれば、その 2 つのパス。無ければ NULL。
@@ -903,17 +903,17 @@ pic_split_count_dirs <- function(count_dir, def) {
   if (ok) dirs else NULL
 }
 
-# 1 つの表 (エキソンだけ・イントロンだけ) で、合算と同じ design・比較の DESeq2 を流す。
+# 1 つの表 (エキソンだけ・イントロンだけ) で、合算と同じ design・比較・手法の検定を流す。
 # サイズ因子はその表だけで決める。合算の記録 (pic_size_factor_method など) は書き換えない。
-pic_fit_part_stats <- function(count_dir, def, contrasts, e2g, covariates, threads = 1L, mem_gb = Inf) {
-  keys <- c("pic_size_factor_method", "pic_size_factor_fallback", "pic_dispersion_method", "pic_wald_minmu")
+pic_fit_part_stats <- function(count_dir, def, contrasts, e2g, covariates, threads = 1L, mem_gb = Inf, pipeline = "standard") {
+  keys <- c("pic_stats_method", "pic_size_factor_method", "pic_size_factor_fallback", "pic_dispersion_method", "pic_wald_minmu")
   saved <- mget(keys, envir = globalenv(), ifnotfound = list(NULL))
   on.exit(for (k in keys) {
     if (is.null(saved[[k]])) suppressWarnings(rm(list = k, envir = globalenv())) else assign(k, saved[[k]], envir = globalenv())
   }, add = TRUE)
   mat <- build_count_matrix(load_umi_tables(def, count_dir), e2g)
   prep <- build_deseq_dds(mat, def, covariates)
-  fit <- fit_deseq(prep$dds, contrasts, threads = threads, mem_gb = mem_gb)
+  fit <- fit_stats(prep$dds, contrasts, pipeline = pipeline, threads = threads, mem_gb = mem_gb)
   purrr::imap_dfr(fit$stats, function(res, cn) {
     cv <- contrasts[[cn]]
     tibble::tibble(aspect = format_contrast_label(cv[[2]], cv[[3]]), ens_gene = rownames(res),
@@ -944,10 +944,10 @@ pic_exon_intron_class <- function(lfc, padj, e_lfc, e_padj, i_lfc, i_padj, fdr) 
 }
 
 # 合算の stats に exon_log2FC / exon_padj / intron_log2FC / intron_padj / exon_intron_class を足す。
-add_exon_intron_columns <- function(stats, split_dirs, def, contrasts, e2g, covariates, fdr, threads = 1L, mem_gb = Inf) {
+add_exon_intron_columns <- function(stats, split_dirs, def, contrasts, e2g, covariates, fdr, threads = 1L, mem_gb = Inf, pipeline = "standard") {
   for (part in c("exon", "intron")) {
-    message(sprintf("[INFO] Running DESeq2 on %s-only counts (%s)", part, split_dirs[[part]]))
-    ps <- pic_fit_part_stats(split_dirs[[part]], def, contrasts, e2g, covariates, threads, mem_gb)
+    message(sprintf("[INFO] Running the statistics on %s-only counts (%s)", part, split_dirs[[part]]))
+    ps <- pic_fit_part_stats(split_dirs[[part]], def, contrasts, e2g, covariates, threads, mem_gb, pipeline)
     names(ps)[3:4] <- paste0(part, c("_log2FC", "_padj"))
     stats <- dplyr::left_join(stats, ps, by = c("aspect", "ens_gene"))
   }

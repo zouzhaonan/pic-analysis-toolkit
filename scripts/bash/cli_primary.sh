@@ -23,7 +23,7 @@ parse_pic_common_long_options() {
   local allow_run_name=0
   local allow_demux_fastq=0
   local allow_simulation=0
-  local allow_hisat2_very_sensitive=0
+  local allow_mapping_options=0
   local allow_jobs=0
   local allow_sample_mode=0
   local allow_demux_mode=0
@@ -35,7 +35,7 @@ parse_pic_common_long_options() {
     allow_run_name=1
     allow_demux_fastq=1
     allow_simulation=1
-    allow_hisat2_very_sensitive=1
+    allow_mapping_options=1
     ;;
   demux) allow_demux_mode=1 ;;
   esac
@@ -47,8 +47,8 @@ parse_pic_common_long_options() {
   PIC_MAPPING_JOBS="$PIC_DEFAULT_MAPPING_JOBS"
   PIC_SKIP_DEMUX="$PIC_DEFAULT_SKIP_DEMUX"
   PIC_SIMULATION_MODE="$PIC_DEFAULT_SIMULATION_MODE"
-  PIC_HISAT2_VERY_SENSITIVE="$PIC_DEFAULT_HISAT2_VERY_SENSITIVE"
-  PIC_HISAT2_SCORE_MIN="$PIC_DEFAULT_HISAT2_SCORE_MIN"
+  PIC_PIPELINE="$PIC_DEFAULT_PIPELINE"
+  legacy_hisat2_default_options
   PIC_FILTER_PRIMER_READS="$PIC_DEFAULT_FILTER_PRIMER_READS"
   PIC_COUNT_MODE="$PIC_DEFAULT_COUNT_MODE"
   PIC_DEMUX_FASTQ_DIR="$PIC_DEFAULT_DEMUX_FASTQ_DIR"
@@ -121,24 +121,26 @@ parse_pic_common_long_options() {
       PIC_SIMULATION_MODE=1
       shift
       ;;
-    --hisat2-very-sensitive)
-      if [[ "$allow_hisat2_very_sensitive" != 1 ]]; then
-        handle_error "--hisat2-very-sensitive is not supported for ${subcommand}."
+    --pipeline)
+      if [[ "$allow_mapping_options" != 1 ]]; then
+        handle_error "--pipeline is not supported for ${subcommand}."
         exit 1
       fi
-      PIC_HISAT2_VERY_SENSITIVE=1
-      shift
-      ;;
-    --hisat2-score-min)
-      if [[ "$allow_hisat2_very_sensitive" != 1 ]]; then
-        handle_error "--hisat2-score-min is not supported for ${subcommand}."
-        exit 1
-      fi
-      PIC_HISAT2_SCORE_MIN="${2:-}"
+      PIC_PIPELINE="${2:-}"
+      validate_pipeline_name "$PIC_PIPELINE"
       shift 2
       ;;
+    --hisat2-very-sensitive | --hisat2-score-min)   # legacy だけ (legacy_hisat2.sh)
+      if [[ "$allow_mapping_options" != 1 ]]; then
+        handle_error "$1 is not supported for ${subcommand}."
+        exit 1
+      fi
+      legacy_hisat2_set_option "$1" "${2:-}"
+      [[ "$1" = "--hisat2-score-min" ]] && shift
+      shift
+      ;;
     --count-mode)
-      if [[ "$allow_hisat2_very_sensitive" != 1 ]]; then
+      if [[ "$allow_mapping_options" != 1 ]]; then
         handle_error "--count-mode is not supported for ${subcommand}."
         exit 1
       fi
@@ -215,6 +217,8 @@ parse_pic_common_long_options() {
     esac
   done
 
+  legacy_hisat2_finish_options "$PIC_PIPELINE"
+
   if [[ "$PIC_MAPPING_MODE" != "bulk" ]]; then
     validate_sample_mode_arguments \
       "$PIC_MAPPING_MODE" "$PIC_SKIP_DEMUX" "$PIC_SIMULATION_MODE" "$PIC_MAPPING_SAMPLE"
@@ -238,13 +242,12 @@ parse_pic_common_long_options() {
     "$PIC_SIMULATION_MODE" \
     "$PIC_RUN_NAME" \
     "$PIC_DEMUX_FASTQ_DIR" \
-    "$PIC_HISAT2_VERY_SENSITIVE" \
     "$PIC_RAW_FASTQ_DIR" \
     "$PIC_DEMUX_LAYOUT" \
-    "$PIC_HISAT2_SCORE_MIN" \
     "$PIC_FILTER_PRIMER_READS" \
     "$PIC_MAPPING_JOBS" \
-    "$PIC_COUNT_MODE"
+    "$PIC_COUNT_MODE" \
+    "$PIC_PIPELINE"
 }
 
 run_primary_family_subcommand() {
@@ -291,6 +294,7 @@ run_build_genome_subcommand() {
   local fasta_source="unspecified"
   local gtf_source="unspecified"
   local threads="$PIC_DEFAULT_THREADS"
+  local pipeline="$PIC_DEFAULT_PIPELINE" star_sa_sparse=1 star_ram_gb=48
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -318,6 +322,19 @@ run_build_genome_subcommand() {
       threads="${2:-}"
       shift 2
       ;;
+    --pipeline)
+      pipeline="${2:-}"
+      validate_pipeline_name "$pipeline"
+      shift 2
+      ;;
+    --star-sa-sparse)
+      star_sa_sparse="${2:-}"
+      shift 2
+      ;;
+    --star-ram-gb)
+      star_ram_gb="${2:-}"
+      shift 2
+      ;;
     --help)
       show_help_for_subcommand build-genome
       return 0
@@ -342,13 +359,18 @@ run_build_genome_subcommand() {
     exit 1
   fi
 
+  validate_star_index_options "$threads" "$star_sa_sparse" "$star_ram_gb"
+
   init_prepare_config \
     "$genome_name" \
     "$(resolve_existing_path "$fasta_path")" \
     "$(resolve_existing_path "$gtf_path")" \
     "$fasta_source" \
     "$gtf_source" \
-    "$threads"
+    "$threads" \
+    "$pipeline" \
+    "$star_sa_sparse" \
+    "$star_ram_gb"
 
   debug_log "STEP=run_build_genome_subcommand"
   debug_kv "arg.genome" "$genome_name"
@@ -359,4 +381,62 @@ run_build_genome_subcommand() {
   debug_kv "arg.threads" "$threads"
 
   run_build_genome_command
+}
+
+# 登録済みのゲノムに STAR index だけを足す (GTF・chrom.sizes・hisat2 の index には触らない)。
+run_build_star_index_subcommand() {
+  if [[ $# -eq 0 ]]; then
+    show_help_for_subcommand build-star-index
+    return 0
+  fi
+
+  local genome_name="" fasta_path=""
+  local threads="$PIC_DEFAULT_THREADS" star_sa_sparse=1 star_ram_gb=48
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+    --genome)
+      genome_name="${2:-}"
+      shift 2
+      ;;
+    --fasta)
+      fasta_path="${2:-}"
+      shift 2
+      ;;
+    --threads)
+      threads="${2:-}"
+      shift 2
+      ;;
+    --star-sa-sparse)
+      star_sa_sparse="${2:-}"
+      shift 2
+      ;;
+    --star-ram-gb)
+      star_ram_gb="${2:-}"
+      shift 2
+      ;;
+    --help)
+      show_help_for_subcommand build-star-index
+      return 0
+      ;;
+    *)
+      handle_error "Unknown option: $1"
+      exit 1
+      ;;
+    esac
+  done
+
+  if [[ -z "$genome_name" ]]; then
+    handle_error "build-star-index requires --genome."
+    exit 1
+  fi
+  if [[ -n "$fasta_path" && ! -f "$fasta_path" ]]; then
+    handle_error "FASTA not found: ${fasta_path}"
+    exit 1
+  fi
+  validate_star_index_options "$threads" "$star_sa_sparse" "$star_ram_gb"
+
+  init_prepare_config "$genome_name" "$fasta_path" "$(pic_get_gtf_path "$genome_name")" "" "" \
+    "$threads" standard "$star_sa_sparse" "$star_ram_gb"
+  run_build_star_index_command
 }

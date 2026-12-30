@@ -7,6 +7,28 @@
 # 出力:
 #   なし。問題があればエラーメッセージを出して終了する。
 
+validate_pipeline_name() {
+  case "$1" in
+  standard | legacy) ;;
+  *)
+    handle_error "--pipeline must be standard or legacy: $1"
+    exit 1
+    ;;
+  esac
+}
+
+validate_star_index_options() {
+  local name value
+  for name in threads star-sa-sparse star-ram-gb; do
+    value="$1"
+    shift
+    if [[ ! "$value" =~ ^[1-9][0-9]*$ ]]; then
+      handle_error "--${name} must be a positive integer: ${value}"
+      exit 1
+    fi
+  done
+}
+
 validate_common_arguments() {
   local threads="$1"
   local output_dir="$2"

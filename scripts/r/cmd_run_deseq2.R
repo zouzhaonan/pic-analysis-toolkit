@@ -1,7 +1,8 @@
 #!/usr/bin/env Rscript
 
 # 役割:
-#   genome ごとの deftable から DESeq2 -> plots を実行する。
+#   genome ごとの deftable から検定 (標準は edgeR、--pipeline legacy は DESeq2) と、
+#   rlog・PCA・相関・DEG クラスタを実行する。
 # 入力:
 #   deftable、genome 名、出力先、各種解析パラメータ。
 # 出力:
@@ -18,17 +19,41 @@ biomart_lookup_file <- paths$biomart_lookup_file
 source(file.path(script_dir, "deseq2_common.R"))
 source(file.path(script_dir, "biomart_cache.R"))
 source(file.path(script_dir, "deseq2_data.R"))
+source(file.path(script_dir, "edger_data.R"))
 source(file.path(script_dir, "plot_common.R"))
 source(file.path(script_dir, "contrast_plots.R"))
 source(file.path(script_dir, "dimension_plots.R"))
 
 # --part (help/help_deseq2.txt):
 #   all     … 全部 (既定)。threads > 1 なら rlog を fork した子で DESeq() と同時に回す。
-#   fit     … カウント → サイズ因子 → DESeq → results → 表 (stats・UMI_count・normalizedCountTable・
+#   fit     … カウント → サイズ因子 → 検定 → 表 (stats・UMI_count・normalizedCountTable・
 #              DEG_count・DEG_normalizedCountTable・DEGList) と analysis_params。
 #   rlog    … カウント → サイズ因子 → rlog(blind) → PCA・相関。fit を待たずに (同時に) 回せる。
 #   cluster … fit と rlog の中間ファイルから DEGCluster_*。
 # 部分の済んだ印と中間ファイルは <out-dir>/.pic_deseq2_parts_<project>/ (deseq2_common.R)。
+
+# 検定の手法の記録 (レポートの Methods が読む)。
+#   stats_method__<genome> = edgeR / DESeq2。legacy では書かない (行の無い出力は DESeq2 として読む)。
+#   dispersion_method__・wald_minmu__ は DESeq2 で検定したときだけ、stats_min_count__・version__edger は edgeR のときだけ。
+write_stats_method_params <- function(args) {
+  key <- function(k) paste0(k, "__", args$genome)
+  get0_global <- function(nm, default) if (exists(nm, envir = globalenv())) get(nm, envir = globalenv()) else default
+  method <- get0_global("pic_stats_method", "DESeq2")
+  if (identical(args$pipeline, "legacy")) {
+    pic_remove_analysis_params(args$out_dir, key("stats_method"))
+  } else {
+    pic_write_analysis_param(args$out_dir, key("stats_method"), method)
+  }
+  if (identical(method, "edgeR")) {
+    pic_remove_analysis_params(args$out_dir, key(c("dispersion_method", "wald_minmu")))
+    pic_write_analysis_param(args$out_dir, key("stats_min_count"), PIC_EDGER_MIN_COUNT)
+    pic_write_analysis_param(args$out_dir, "version__edger", as.character(utils::packageVersion("edgeR")))
+  } else {
+    pic_remove_analysis_params(args$out_dir, key("stats_min_count"))
+    pic_write_analysis_param(args$out_dir, key("dispersion_method"), get0_global("pic_dispersion_method", "group"))
+    pic_write_analysis_param(args$out_dir, key("wald_minmu"), signif(get0_global("pic_wald_minmu", 0.5), 4))
+  }
+}
 
 # fit の表を書く。書いたファイルのパスと stats を返す。
 write_fit_outputs <- function(args, deg_dir, mat, fit, contrasts, e2g, label, def = NULL) {
@@ -50,18 +75,7 @@ write_fit_outputs <- function(args, deg_dir, mat, fit, contrasts, e2g, label, de
   } else {
     pic_remove_analysis_params(args$out_dir, paste0("size_factor_fallback__", args$genome))
   }
-  pic_write_analysis_param(
-    args$out_dir, paste0("dispersion_method__", args$genome),
-    if (exists("pic_dispersion_method", envir = globalenv())) {
-      get("pic_dispersion_method", envir = globalenv())
-    } else "group"
-  )
-  pic_write_analysis_param(
-    args$out_dir, paste0("wald_minmu__", args$genome),
-    if (exists("pic_wald_minmu", envir = globalenv())) {
-      signif(get("pic_wald_minmu", envir = globalenv()), 4)
-    } else 0.5
-  )
+  write_stats_method_params(args)
   # design と共変量 (--covariate) の記録。指定しないときは何も書かない (前の実行の記録があれば消す)。
   cov_keys <- paste0(c("deseq2_design__", "deseq2_covariates__", "deseq2_batch_removal__"), args$genome)
   if (length(args$covariates)) {
@@ -74,12 +88,13 @@ write_fit_outputs <- function(args, deg_dir, mat, fit, contrasts, e2g, label, de
   message("[INFO] Building stats and summary tables")
   stats_tables <- build_stats_tables(fit$stats, contrasts, e2g, args$fdr)
   # pic mapping --count-mode exon+intron の出力 (counts_exon/・counts_intron/) があれば、
-  # それぞれでも DESeq2 を流して結果表に列を足す (有意の判定は合算のまま)。
+  # それぞれでも同じ検定を流して結果表に列を足す (有意の判定は合算のまま)。
   split_dirs <- if (!is.null(def)) pic_split_count_dirs(args$count_dir, def) else NULL
   ei_key <- paste0("deseq2_exon_intron__", args$genome)
   if (!is.null(split_dirs)) {
     stats_tables$stats <- add_exon_intron_columns(stats_tables$stats, split_dirs, def, contrasts, e2g,
-                                                  args$covariates, args$fdr, args$threads, args$mem_gb)
+                                                  args$covariates, args$fdr, args$threads, args$mem_gb,
+                                                  args$pipeline)
     pic_write_analysis_param(args$out_dir, ei_key, "1")
   } else {
     pic_remove_analysis_params(args$out_dir, ei_key)
@@ -174,8 +189,8 @@ run_part_fit <- function(args, deg_dir, def, contrasts, e2g, key, parts_dir) {
   begin_part(parts_dir, "fit")
   mat <- load_count_matrix(args, def, e2g)
   prep <- build_deseq_dds(mat, def, args$covariates)
-  message("[INFO] Running DESeq2")
-  fit <- fit_deseq(prep$dds, contrasts, threads = args$threads, mem_gb = args$mem_gb)
+  message("[INFO] Running the statistics")
+  fit <- fit_stats(prep$dds, contrasts, pipeline = args$pipeline, threads = args$threads, mem_gb = args$mem_gb)
   out <- write_fit_outputs(args, deg_dir, mat, fit, contrasts, e2g, prep$label, def)
   f_stats <- file.path(parts_dir, "fit_stats.rds")
   save_rds_atomic(as.data.frame(out$stats[, c("ens_gene", "padj")]), f_stats)
@@ -233,8 +248,8 @@ run_part_all <- function(args, deg_dir, def, contrasts, e2g, parts_dir) {
                   args$mem_gb - mem$main >= mem$rlog_worker) {
     start_rlog_job(prep$dds, master_pid)
   } else NULL
-  message("[INFO] Running DESeq2")
-  fit <- fit_deseq(prep$dds, contrasts, threads = args$threads, mem_gb = args$mem_gb, master_pid = master_pid,
+  message("[INFO] Running the statistics")
+  fit <- fit_stats(prep$dds, contrasts, pipeline = args$pipeline, threads = args$threads, mem_gb = args$mem_gb, master_pid = master_pid,
                    busy_threads = if (is.null(rlog_job)) 0L else 1L,
                    busy_gb = if (is.null(rlog_job)) 0 else mem$rlog_worker)
   out <- write_fit_outputs(args, deg_dir, mat, fit, contrasts, e2g, prep$label, def)
@@ -262,7 +277,7 @@ run_part_all <- function(args, deg_dir, def, contrasts, e2g, parts_dir) {
 main <- function() {
   args <- parse_deseq2_args(commandArgs(trailingOnly = TRUE))
   message(sprintf("[INFO] Loading required packages (--part %s)", args$part))
-  load_required_packages(args$part)
+  load_required_packages(args$part, args$pipeline)
   pic_set_tmp_tag(args$part)
   dir.create(args$out_dir, recursive = TRUE, showWarnings = FALSE)
   # 平坦化 (deseq2/<genome>/ 廃止) に伴い、サブフォルダ名にも <run>_<genome>

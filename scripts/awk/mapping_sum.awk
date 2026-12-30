@@ -9,6 +9,31 @@
 # 出力:
 #   mapping と UMI の指標をまとめたタブ区切りの集計行。
 
+# 整列のログから、整列に入った読み (n_input)・多重の読み (n_multi)・当たらなかった読み (n_unmapped) を取る。
+# どちらの流れのログかは文言で分かる (STAR の Log.final.out と hisat2 の summary に同じ行は無い)。
+
+# STAR の Log.final.out ("  名前 |<TAB>値")。too many loci (--outFilterMultimapNmax を超えた読み) は
+# BAM では unmapped と書かれるが、当たる場所が多すぎた読みなので多重に入れる。
+function star_log(line,    a, v) {
+  if (split(line, a, "|") != 2) return
+  v = a[2]; gsub(/[ \t]/, "", v)
+  if (a[1] ~ /Number of input reads/) { n_input = v; is_star = 1 }
+  else if (a[1] ~ /Number of reads mapped to (multiple|too many) loci/) n_multi += v
+  else if (a[1] ~ /Number of reads unmapped: /) n_unmapped += v
+}
+
+# hisat2 の summary (--pipeline legacy)
+function hisat2_log(line,    parts) {
+  if (line ~ " reads; of these:") {
+    sub(" reads; of these:", "", line)
+    n_input = line
+  } else if (line ~ "aligned >1 times") {
+    split(line, parts, " \\(")
+    gsub(/ +/, "", parts[1])
+    n_multi = parts[1]
+  }
+}
+
 BEGIN {
   # job_queue は sample_sheet から生成されるので、その行順が sample_sheet の並び。
   # sample 名でソートすると実験の並びが崩れるため、順序番号を持ち回して
@@ -31,8 +56,8 @@ BEGIN {
 
     for (key in reads) delete reads[key]
     for (key in reads2) delete reads2[key]
-    trimmed = multi = 0
-    umis = genes = 0
+    is_star = n_multi = n_unmapped = 0
+    n_input = ""
 
     # simulation では sample_point、通常モードでは sample を使う。
     stem = (point == "all") ? sample : sample "_" point
@@ -43,20 +68,19 @@ BEGIN {
     umis = genes = 0
 
     while ((getline < mapping_log) > 0) {
-      if ($0 ~ " reads; of these:") {
-        gsub(" reads; of these:", "")
-        trimmed = total - $0
-      } else if ($0 ~ "aligned >1 times") {
-        split($0, parts, " \\(")
-        gsub(/ +/, "", parts[1])
-        multi = parts[1]
-      }
+      star_log($0)
+      hisat2_log($0)
     }
+    trimmed = n_input == "" ? 0 : total - n_input
+    multi = n_multi
 
     while ((getline < feature_sum) > 0) {
       gsub("Unassigned_", "", $1)
       reads[$1] = $2
     }
+    # featureCounts の summary は行 (当たった場所) の数。一意の読みは 1 行なので読みの数と同じ。
+    # STAR の Unmapped は too many loci を含むので、ログの値に替える。
+    if (is_star) reads["Unmapped"] = n_unmapped
     # exon+intron: 2 段目 (1 段目の NoFeatures をイントロンで数えたもの) の summary
     if (count_mode == "exon+intron") {
       while ((getline < intron_sum) > 0) {

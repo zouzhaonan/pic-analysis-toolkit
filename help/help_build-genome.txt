@@ -2,7 +2,7 @@ Usage:
   pic build-genome --genome <name> --fasta <path> --gtf <path> [options]
 
 Overview:
-  Prepare and register genome references including HISAT2 index and GTF.
+  Prepare and register genome references including STAR index and GTF.
 
 Required options:
   --genome <name>          Genome name (e.g. mm10, hg38)
@@ -12,10 +12,19 @@ Required options:
 Optional options:
   --fasta-source <text>    FASTA source note (default: unspecified)
   --gtf-source <text>      GTF source note (default: unspecified)
-  --threads <int>          Threads for HISAT2 index build (default: 8)
+  --threads <int>          Threads for the index build (default: 8)
+  --star-sa-sparse <n>     STAR --genomeSAsparseD (default: 1). 2 halves the
+                           suffix array: less memory and disk, slower mapping
+  --star-ram-gb <n>        Upper limit of memory STAR may use for the build
+                           (--limitGenomeGenerateRAM, default: 48). Human and
+                           mouse need about 32-40 GB; larger genomes need more
+  --pipeline legacy        Build a HISAT2 index instead of the STAR index (only
+                           for `pic mapping --pipeline legacy`)
 
 Output locations:
-  - HISAT2 index:   <PIC_LIB>/hisat2_index/<genome>/genome.*.ht2*
+  - STAR index:     <PIC_LIB>/star_index/<genome>/ (never overwritten; stops if it
+                    already exists)
+  - HISAT2 index:   <PIC_LIB>/hisat2_index/<genome>/genome.*.ht2* (--pipeline legacy)
   - GTF:            <PIC_LIB>/gtf/<genome>.gtf
   - chrom sizes:    <PIC_LIB>/chrom_size/<genome>.chrom.sizes
   - registry TSV:   <PIC_LIB>register/genome_map.tsv (genome name + source notes)

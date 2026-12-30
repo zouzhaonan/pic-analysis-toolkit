@@ -47,7 +47,7 @@ pic report — 解析結果から自己完結型 HTML レポートを生成す�
   2. Aggregation       遺伝子ボディ (TSS→TES) メタジーン
   3. Sample correlation  サンプル間相関 (correlation_*.csv)
   4. PCA
-  5. Differential expression (DESeq2)
+  5. Differential expression
      - ヒートマップ (同一 group のサンプルが隣り合うように列を並べ替える)
      - contrast ごとの M-A / Volcano (group×group 行列で選択)
   6. Gene expression   入力遺伝子の正規化カウント (box + beeswarm)
@@ -70,7 +70,7 @@ pic report — 解析結果から自己完結型 HTML レポートを生成す�
     fastq_prefix  genome  barcode  sample    group   batch
     posi          mm10    AGGATC   A_posi_1  A_posi  pic159
     WG5_23_nega   mm10    TCCTTC   A_posi_4  A_posi  pic155
-  注: バッチ表示はあくまで可視化。DESeq2 の design には影響しない。
+  注: バッチ表示はあくまで可視化。統計の design には影響しない。
   (pic deseq2 --covariate の列を同じ形で見たいときは、sample_sheet.tsv に同じ値の
    batch 列を足す。)
 

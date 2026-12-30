@@ -12,14 +12,16 @@ declare -gr PIC_DEFAULT_THREADS=8
 declare -gr PIC_DEFAULT_MAPPING_JOBS=1
 declare -gr PIC_DEFAULT_SKIP_DEMUX=0
 declare -gr PIC_DEFAULT_SIMULATION_MODE=0
-declare -gr PIC_DEFAULT_HISAT2_VERY_SENSITIVE=0
-# hisat2 の --score-min。
-# PIC の Read2 は先頭 6 塩基が RT プライマーのランダムヘキサマー由来で構造的に
-# 非鋳型のため、hisat2 の既定 L,0,-0.2 (81bp で予算 -16.2) では soft clip だけで
-# 予算を使い切り、ミスマッチ 1 個で脱落する。実測で unmapped 38-45% -> 1.3-1.7%、
-# UMI 2.4-2.8 倍。よって L,0,-1 を pic の既定とする。
-# hisat2 本来の既定に戻す場合は --hisat2-score-min L,0,-0.2 を明示する。
-declare -gr PIC_DEFAULT_HISAT2_SCORE_MIN="L,0,-1"
+# 解析の流れ (--pipeline)。
+#   standard : cutadapt -> STAR -> featureCounts -> umi_tools。統計は edgeR (既定)
+#   legacy   : Trim Galore -> HISAT2 -> featureCounts -> umi_tools。統計は DESeq2
+#              (移行の間の確認用。hisat2 に依存する部分は legacy_hisat2.sh)
+declare -gr PIC_DEFAULT_PIPELINE="standard"
+# 3' アダプタ (どちらの流れも同じ)
+declare -gr PIC_TRIM_ADAPTER="GATCGTCGGACT"
+# STAR の整列の設定 (1 か所で決め、analysis_params に記録する)。
+declare -gar PIC_STAR_ARGS=(--outFilterMultimapNmax 100 --winAnchorMultimapNmax 200
+  --outSAMmultNmax -1 --outSAMunmapped Within --outSAMattributes NH HI AS nM MD)
 # RT プライマー由来リード (自バーコード + polyT) の除去。常時実行。
 # インサートを持たない空のライブラリ分子で、中身がほぼ polyT のため A/T リッチ座位に
 # 偽陽性で貼りつき、バーコード特異的な偽遺伝子を生む。誤除去の危険は無視できる
@@ -54,7 +56,7 @@ pic_default_run_name() {
 # 入力:
 #   出力ディレクトリ、sample sheet、thread 数、各フラグ、
 #   run 名、必要なら入力に使う demux 済み FASTQ ディレクトリ、
-#   hisat2 の追加フラグ、mapping の同時ジョブ数、featureCounts の数え方。
+#   mapping の同時ジョブ数、featureCounts の数え方、解析の流れ (standard / legacy)。
 # 出力:
 #   グローバル変数を設定する。
 
@@ -66,18 +68,16 @@ init_config() {
   local simulation_mode="$5"
   local run_name="$6"
   local requested_demux_fastq_dir="${7:-}"
-  local hisat2_very_sensitive="$8"
-  local raw_fastq_dir="${9:-}"
-  local demux_layout="${10:-nested}"
-  local hisat2_score_min="${11:-}"
-  local filter_primer_reads="${12:-0}"
-  local mapping_jobs="${13:-1}"
-  local count_mode="${14:-$PIC_DEFAULT_COUNT_MODE}"
+  local raw_fastq_dir="${8:-}"
+  local demux_layout="${9:-nested}"
+  local filter_primer_reads="${10:-0}"
+  local mapping_jobs="${11:-1}"
+  local count_mode="${12:-$PIC_DEFAULT_COUNT_MODE}"
+  local pipeline="${13:-$PIC_DEFAULT_PIPELINE}"
 
   declare -gr SKIP_DEMUX="$skip_demux"
   declare -gr SIMULATION_MODE="$simulation_mode"
-  declare -gr HISAT2_VERY_SENSITIVE="$hisat2_very_sensitive"
-  declare -gr HISAT2_SCORE_MIN="$hisat2_score_min"
+  declare -gr PIPELINE="$pipeline"
   declare -gr FILTER_PRIMER_READS="$filter_primer_reads"
   declare -gr COUNT_MODE="$count_mode"
   declare -gr LIB_DIR="$(pic_resolve_lib_dir)"
@@ -139,7 +139,13 @@ init_prepare_config() {
   local fasta_source="$4"
   local gtf_source="$5"
   local threads="$6"
+  local pipeline="${7:-$PIC_DEFAULT_PIPELINE}"
+  local star_sa_sparse="${8:-1}"
+  local star_ram_gb="${9:-48}"
 
+  declare -gr PIPELINE="$pipeline"
+  declare -gr PREPARE_STAR_SA_SPARSE="$star_sa_sparse"
+  declare -gr PREPARE_STAR_RAM_GB="$star_ram_gb"
   declare -gr LIB_DIR="$(pic_resolve_lib_dir)"
   declare -gr PIC_GENOME_MAP_FILE="${LIB_DIR}/register/genome_map.tsv"
   declare -gr PREPARE_GENOME="$genome_name"

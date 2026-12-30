@@ -2,7 +2,7 @@
 
 This guide runs the basic pic workflow using a human (hg38) test dataset.
 The test data are about 434,000 read pairs randomly subsampled from real PIC-seq data (4 samples in 2 groups: `R6_CTRL` and `Lig_CTRL` with *n* = 2 each); about 22 MB.
-A single `pic all` command runs mapping → DESeq2 → ORA/GSEA → HTML report, and you then open the report in a browser.
+A single `pic all` command runs mapping → differential expression (edgeR) → ORA/GSEA → HTML report, and you then open the report in a browser.
 
 ## 1. Prepare the test dataset
 
@@ -65,7 +65,7 @@ The main outputs are (`<run>_<genome>` = `test_hg38`):
 
 To change the FDR or enrichment methods, or to run ChIP-Atlas analysis or per-gene plots, run the subcommands individually on the `pic all` results.
 
-### 5-1. DESeq2 (changing the FDR)
+### 5-1. Differential expression (changing the FDR)
 
 ```bash
 pic deseq2 \

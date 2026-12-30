@@ -62,9 +62,10 @@ build_analysis_data_tabs <- function(reg, desc, base_dir, out_dir, id_prefix, fd
   # DEG の M-A / Volcano と Enrichment は group だけを選ぶ木 (結果が group 単位で、個々のサンプルの除外は効かない)
   tree_g <- if (nzchar(tree))
     group_sample_tree_panel(as.character(msum$sample), as.character(msum$group), group_pal, group_map, group_only = TRUE) else ""
+  count_mode <- pic_param(pic_read_analysis_params(base_dir), "count_mode", "exon")
   sec_jobs <- list(
     # 1. Mapping QC
-    qc = function(r) if (!is.null(msum)) section_mapping_qc(msum, sid("qc"), "1. Mapping QC", report_rel_path(msum_file, out_dir), group_map, group_pal) else "",
+    qc = function(r) if (!is.null(msum)) section_mapping_qc(msum, sid("qc"), "1. Mapping QC", report_rel_path(msum_file, out_dir), group_map, group_pal, count_mode) else "",
     # Aggregation (TSS-TES)
     agg = function(r) build_aggregate_html(r, base_dir, id_prefix, out_dir, sample_order, group_pal, project = project),
     # RNA integrity (QC の節ができるときだけ作る。QC の節が空かどうかは、捨てるレジストリで QC を作って確かめる)
@@ -72,7 +73,7 @@ build_analysis_data_tabs <- function(reg, desc, base_dir, out_dir, id_prefix, fd
       if (is.null(msum)) return("")
       q <- (function() {
         old <- options(pic.report.reg = pic_report_registry()); on.exit(options(old))
-        section_mapping_qc(msum, sid("qc"), "1. Mapping QC", report_rel_path(msum_file, out_dir), group_map, group_pal)
+        section_mapping_qc(msum, sid("qc"), "1. Mapping QC", report_rel_path(msum_file, out_dir), group_map, group_pal, count_mode)
       })()
       if (!nzchar(q)) return("")
       build_rin_html(r, pic_report_run_name(out_dir), id_prefix, project = project, base_dir = base_dir)
@@ -494,25 +495,56 @@ build_overview_section <- function(run, genome, pre_steps = list(), extra_tools 
                    '<h3>%s</h3></div><p>%s</p>%s</div>'),
             n, name, desc, code)
   arrow <- '<div class="pic-flow-arrow">&#9660;</div>'
-  # 全ステップで使用するツール + バージョンを 1 箇所にまとめて表示 (extra_tools は先頭に)
-  tools_block <- sprintf('<div class="pic-flow-tools"><span class="pic-flow-tools-lbl">Tools</span>%s</div>',
-    tools_html(c(extra_tools, "Trim Galore|0.6.10", "HISAT2|2.2.1", "samtools|1.23.1", "featureCounts|2.1.1",
-                 "UMI-tools|1.1.4", "DESeq2|1.46.0", "R|4.4.3")))
-
-  # 実際に使った hisat2 オプションを再現する (未記録の旧出力では既定設定として表示)。
-  hisat2_opts <- ""
-  if (identical(pic_param(params, "hisat2_very_sensitive"), "1")) {
-    hisat2_opts <- paste0(hisat2_opts, " --very-sensitive")
+  # 記録した引数 ("--a 1 --b 2") を、コードの枠に収まるよう 2 つずつ折り返す。
+  wrap_args <- function(x) {
+    if (!nzchar(x)) return("")
+    opts <- strsplit(trimws(x), " (?=--)", perl = TRUE)[[1]]
+    rows <- split(opts, (seq_along(opts) - 1L) %/% 2L)
+    paste(vapply(rows, function(r) paste0("    ", html_escape(paste(r, collapse = " ")), " \\\n"), character(1)), collapse = "")
   }
-  score_min <- pic_param(params, "hisat2_score_min")
-  if (nzchar(score_min)) hisat2_opts <- paste0(hisat2_opts, " --score-min ", score_min)
+  # どちらの流れの出力か (pipeline・stats_method__<genome> の行が無い出力は legacy / DESeq2)。
+  legacy <- identical(pic_param(params, "pipeline", "legacy"), "legacy")
+  edger <- identical(pic_param(params, paste0("stats_method__", genome)), "edgeR")
+  # 全ステップで使用するツール + バージョンを 1 箇所にまとめて表示 (extra_tools は先頭に)。
+  # 版は mapping / deseq2 が記録した version__<ツール>。記録が無ければ recipe (src/recipe/meta.yaml) の版。
+  ver <- function(label, key, default) {
+    v <- pic_param(params, paste0("version__", key))
+    paste0(label, "|", if (nzchar(v)) v else default)
+  }
+  tools_block <- sprintf('<div class="pic-flow-tools"><span class="pic-flow-tools-lbl">Tools</span>%s</div>',
+    tools_html(c(extra_tools,
+                 if (legacy) legacy_align_tools()
+                 else c(ver("cutadapt", "cutadapt", "5.2"), ver("STAR", "star", "2.7.11b")),
+                 ver("samtools", "samtools", "1.23.1"), ver("featureCounts", "featurecounts", "2.1.1"),
+                 ver("UMI-tools", "umi_tools", "1.1.6"),
+                 if (edger) ver("edgeR", "edger", "4.4.0"), "DESeq2|1.46.0", "R|4.4.3")))
+
   # 1 本でも 2^29 bp を超える染色体があると BAI を作れないので mapping は CSI (-c) にする。
   # analysis_params に bam_index=csi があるときだけ表示を変える (通常のゲノムは従来どおり)。
   idx_opt <- if (identical(pic_param(params, "bam_index"), "csi")) " -c" else ""
-  align_note <- if (nzchar(hisat2_opts)) {
-    sprintf(' Alignment sensitivity was raised with <code>%s</code>.', html_escape(trimws(hisat2_opts)))
-  } else {
-    ' HISAT2 defaults (<code>--score-min L,0,-0.2</code>) were used.'
+  align_step <- if (legacy) legacy_align_step(params, genome, idx_opt, code_block) else {
+    star_args <- pic_param(params, "star_args")
+    # RT プライマー由来の読みの除去 (workflow_mapping.sh の filter_primer_derived_reads)。行ったときだけ書く。
+    primer <- identical(pic_param(params, "filter_primer_reads", "0"), "1")
+    list(name = "Trimming &amp; Alignment",
+      desc = paste0(if (primer) 'Discard reads derived from the RT primer (sample barcode immediately followed by eight or more T). ' else '',
+                    'Trim low-quality 3&#39; ends, the PIC adapter, poly(A) tails and, for short cDNAs, the poly(A) followed by the ',
+                    'reverse complement of the sample barcode (<code>cutadapt</code>; reads shorter than 20&nbsp;nt are dropped), ',
+                    'then align single-end to the <code>STAR</code> index, which includes the splice junctions of the gene annotation.'),
+      code = code_block(sprintf(paste0(
+if (primer) paste0(
+'<span class="c"># BARCODE = sample barcode; drop reads containing BARCODE + TTTTTTTT</span>\n',
+'gzip -dc demux/${sample}.fastq.gz | paste - - - - |\n',
+'    awk -F\'\\t\' -v b=${BARCODE} \'!index($2, b "TTTTTTTT")\' |\n',
+'    tr \'\\t\' \'\\n\' | gzip &gt; filter/${sample}.fastq.gz\n') else '',
+'<span class="c"># BARCODE_RC = reverse complement of the sample barcode</span>\n',
+'cutadapt --nextseq-trim=20 -a GATCGTCGGACT -a AAAAAAAAAAAA${BARCODE_RC} --poly-a -m 20 \\\n',
+if (primer) '    -o trim/${sample}.fq.gz filter/${sample}.fastq.gz\n' else '    -o trim/${sample}.fq.gz demux/${sample}.fastq.gz\n',
+'STAR --genomeDir star_index/%s --readFilesIn trim/${sample}.fq.gz --readFilesCommand gzip -dc \\\n',
+'%s',
+'    --outSAMtype BAM Unsorted --outFileNamePrefix map/${sample}.\n',
+'samtools sort -o map/${sample}.bam map/${sample}.Aligned.out.bam\n',
+'samtools index%s map/${sample}.bam'), html_escape(genome), wrap_args(star_args), idx_opt)))
   }
 
   # 実際に採用したサイズ因子の方法を反映する (deseq2_data.R の pic_set_size_factors)。
@@ -622,6 +654,7 @@ else 'dds &lt;- nbinomWaldTest(dds)\n')
     list(name = "Read-to-Gene Assignment",
       desc = paste0('<code>featureCounts</code> on the forward/sense strand (<code>-s 1</code>) to exons; reads overlapping no exon are then ',
                     'assigned to introns (gene body minus all exons on the same strand), so each gene is counted from exonic and intronic reads. ',
+                    'Only uniquely mapped reads that overlap a single gene are counted. ',
                     'The gene id is stored in each read&#39;s <code>XT</code> tag.'),
       code = code_block(sprintf(paste0(
 'featureCounts -s 1 -t exon -g gene_id -a %s.gtf -R BAM \\\n',
@@ -639,54 +672,74 @@ else 'dds &lt;- nbinomWaldTest(dds)\n')
     gb <- identical(count_mode, "genebody")
     list(name = "Read-to-Gene Assignment",
       desc = paste0('<code>featureCounts</code> on the forward/sense strand (<code>-s 1</code>)',
-                    if (gb) ' to whole gene bodies (exons and introns)' else '',
-                    '; the gene id is stored in each read&#39;s <code>XT</code> tag.'),
+                    if (gb) ' to whole gene bodies (exons and introns)' else ' to exons',
+                    '; only uniquely mapped reads that overlap a single gene are counted. The gene id is stored in each read&#39;s <code>XT</code> tag.'),
       code = code_block(sprintf(paste0(
 'featureCounts -s 1 -t %s -g gene_id -a %s.gtf -R BAM \\\n',
 '    -o count/${sample}.fc.tsv map/${sample}.bam\n',
 'samtools sort -o map/${sample}.assigned.bam map/${sample}.bam.featureCounts.bam\n',
 'samtools index%s map/${sample}.assigned.bam'), if (gb) "gene" else "exon", html_escape(genome), idx_opt)))
   }
-  # exon+intron: エキソンだけ・イントロンだけの表でも DESeq2 を流し、DEG を分けた (pic deseq2 が記録する)。
+  # exon+intron: エキソンだけ・イントロンだけの表でも同じ検定を流し、DEG を分けた (pic deseq2 が記録する)。
   ei_desc <- if (identical(pic_param(params, paste0("deseq2_exon_intron__", genome)), "1")) {
     paste0(' Exon-only and intron-only UMI counts were each analysed the same way with their own size factors, and each DEG is classed as ',
            '<b>both</b>, <b>exon_only</b> or <b>intron_only</b> (significant in the same direction in both or one), <b>discordant</b> (significant in the opposite direction), ',
            '<b>intron_fraction_shift</b> (neither significant and the intron log<sub>2</sub>FC below half the combined one in its direction) or <b>weak</b> (otherwise).')
   } else ""
 
+  # edgeR: 低カウントの遺伝子のフィルタ・有効ライブラリサイズ・検定 (scripts/r/edger_data.R の fit_edger と同じ)。
+  edger_desc <- ""
+  if (edger) {
+    min_count <- html_escape(pic_param(params, paste0("stats_min_count__", genome), "3"))
+    edger_desc <- sprintf(paste0(' Genes with too few counts are not tested (<code>filterByExpr(min.count = %s)</code>); their fold changes and p-values are left empty. ',
+                                 'The signed root of the F statistic (<code>stat</code>) ranks the genes for GSEA.'), min_count)
+    test_code <- paste0(
+sprintf('design &lt;- model.matrix(%s, coldata)\n', html_escape(ds_design)),
+'lib &lt;- colSums(umi_counts)\n',
+if (identical(sf_method, "libsize")) 'sf &lt;- lib / exp(mean(log(lib)))  <span class="c"># total UMI</span>\n'
+else 'sf &lt;- DESeq2::estimateSizeFactorsForMatrix(umi_counts)  <span class="c"># median-of-ratios</span>\n',
+'eff &lt;- sf * exp(mean(log(lib))) / exp(mean(log(sf)))  <span class="c"># effective library size</span>\n',
+'y &lt;- DGEList(umi_counts, lib.size = lib)\n',
+'y$samples$norm.factors &lt;- eff / lib\n',
+sprintf('keep &lt;- filterByExpr(y, design = design, min.count = %s)\n', min_count),
+'fit &lt;- glmQLFit(y[keep, , keep.lib.sizes = TRUE], design, robust = TRUE)\n',
+'<span class="c"># for each pairwise group contrast (A vs B):</span>\n',
+'res &lt;- glmQLFTest(fit, contrast = A_minus_B)$table\n',
+'res$stat &lt;- sign(res$logFC) * sqrt(res$F)\n',
+'res$padj &lt;- p.adjust(res$PValue, "BH")')
+  } else {
+    test_code <- paste0(
+sprintf('dds &lt;- DESeqDataSetFromMatrix(umi_counts, coldata, design = %s)\n', html_escape(ds_design)),
+sf_code,
+'<span class="c"># for each pairwise group contrast (A vs B):</span>\n',
+'res &lt;- results(dds, contrast = c("group", "A", "B"),\n',
+'               independentFiltering = FALSE, cooksCutoff = FALSE)')
+  }
+
   step_defs <- c(pre_steps, list(
-    list(name = "Adapter Trimming &amp; Alignment",
-      desc = paste0('Trim the 3&#39; PIC adapter (<code>Trim Galore</code>), then align single-end to the ',
-                    '<code>HISAT2</code> index.', align_note),
-      code = code_block(sprintf(paste0(
-'trim_galore -a GATCGTCGGACT -o trim/ demux/${sample}.fastq.gz\n',
-'hisat2 -x hisat2_index/%s%s -U trim/${sample}_trimmed.fq.gz -S map/${sample}.sam\n',
-'samtools sort -o map/${sample}.bam map/${sample}.sam\n',
-'samtools index%s map/${sample}.bam'), html_escape(genome), html_escape(hisat2_opts), idx_opt))),
+    align_step,
 
     assign_step,
 
     list(name = "UMI Counting",
       desc = 'Collapse UMIs per gene (<code>XT</code>) per barcode with <code>UMI-tools</code> (exact-<code>unique</code> method).',
       code = code_block(paste0(
-'umi_tools count --method=unique --per-gene --gene-tag=XT --per-cell \\\n',
+'umi_tools count ', html_escape(pic_param(params, "umi_args", "--method=unique --per-gene --per-cell --gene-tag=XT")), ' \\\n',
 '    -I map/${sample}.assigned.bam -S count/${sample}.umi.tsv'))),
 
     list(name = "Differential Expression",
-      desc = paste0('Join the per-sample UMI counts into a genes&times;samples matrix and run <code>DESeq2</code>: ',
+      desc = paste0('Join the per-sample UMI counts into a genes&times;samples matrix and run ',
+                    if (edger) '<code>edgeR</code> (quasi-likelihood F-test, <code>glmQLFit(robust = TRUE)</code>): '
+                    else '<code>DESeq2</code>: ',
                     '<code>', html_escape(ds_design), '</code> design, <b>', sf_label, '</b> size factors, ',
-                    'all pairwise group contrasts, DEGs at <code>padj&nbsp;&lt;&nbsp;0.1</code>.',
+                    'all pairwise group contrasts, DEGs at <code>padj&nbsp;&lt;&nbsp;0.1</code>.', edger_desc,
                     sf_note, blind_desc, batch_desc, batch_vis, ei_desc),
       code = code_block(paste0(
 '<span class="c"># R</span>\n',
 'grp &lt;- c("Cntl_Nega","Cntl_Nega","Cntl_Nega", "Cntl_Posi","Cntl_Posi","Cntl_Posi", ...)  <span class="c"># one per sample</span>\n',
 coldata_code,
-sprintf('dds &lt;- DESeqDataSetFromMatrix(umi_counts, coldata, design = %s)\n', html_escape(ds_design)),
-sf_code,
-'<span class="c"># for each pairwise group contrast (A vs B):</span>\n',
-'res &lt;- results(dds, contrast = c("group", "A", "B"),\n',
-'               independentFiltering = FALSE, cooksCutoff = FALSE)'))))
-  )
+test_code)))
+  ))
   steps <- vapply(seq_along(step_defs), function(i) {
     d <- step_defs[[i]]; step(as.character(i), d$name, d$desc, d$code)
   }, character(1))
@@ -995,7 +1048,7 @@ pic_is_xenograft_out <- function(out_dir) {
 # 冒頭の intro のみ xenograft 用 (2 ゲノム + xengsort split + ゲノム切替の案内) に差し替える。
 build_overview_section_xeno <- function(run, fr_list, params = list()) {
   base_genome <- if (length(fr_list) > 0) fr_list[[1]]$genome else ""
-  # index 名は hisat2 と同様に模式的に <graft>_on_<host> で示す
+  # index 名は STAR と同様に模式的に <graft>_on_<host> で示す
   graft_g <- if (!is.null(fr_list[["graft"]])) fr_list[["graft"]]$genome else "graft"
   host_g  <- if (!is.null(fr_list[["host"]]))  fr_list[["host"]]$genome  else "host"
   idx_name <- sprintf("%s_on_%s", graft_g, host_g)
@@ -1045,11 +1098,15 @@ build_xenograft_report <- function(out_dir, asset_dir) {
 
   keys <- c("qc", "aggregate", "cor", "pca", "deg", "expr", "enrich")
 
+  # mapping / deseq2 は画分ごとに流すので、設定の記録は <画分>/summary/ にある (Overview は 1 つ目の画分で書く)。
+  xeno_params <- pic_read_analysis_params(out_dir)
+  if (length(xeno_params) == 0 && length(fr_list) > 0) xeno_params <- pic_read_analysis_params(file.path(out_dir, first_geno))
+
   # --- 通常レポートと同じ build_tabs 経路でタブを組み立てる ---
   # 各 tab は prebuilt (pic_tab_panel 済み) + target (論理キー) で 1 ボタンに対応。
   # 解析タブは graft/host の 2 セクションを 1 タブに束ね、JS のゲノム切替で出し分ける。
   tabs <- list(list(target = "overview", label = "Overview", active = TRUE, prebuilt = TRUE,
-                    html = pic_tab_panel(build_overview_section_xeno(run, fr_list, pic_read_analysis_params(out_dir)), active = TRUE)))
+                    html = pic_tab_panel(build_overview_section_xeno(run, fr_list, xeno_params), active = TRUE)))
 
   # Genome split (Read distribution と同じ 2 ペイン: 左に group トグル)
   gsplit_pal <- if (length(fr_list) > 0) fr_list[[1]]$group_pal else NULL

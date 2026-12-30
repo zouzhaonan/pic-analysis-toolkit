@@ -53,7 +53,7 @@ lib のルートは `${PIC_LIB:-$HOME/local/lib/pic}`。
 
 | ステップ | 必要なもの | 確認先 |
 |----------|-----------|--------|
-| mapping | genome_map 登録 + index/gtf/chrom | `register/genome_map.tsv` に行があり、`hisat2_index/<g>/genome.1.ht2` (または `.1.ht2l`) / `gtf/<g>.gtf`(`.gz` 可) / `chrom_size/<g>.chrom.sizes` が存在 |
+| mapping | genome_map 登録 + index/gtf/chrom | `register/genome_map.tsv` に行があり、`star_index/<g>/` (Genome・SA・SAindex など) / `gtf/<g>.gtf`(`.gz` 可) / `chrom_size/<g>.chrom.sizes` が存在 |
 | deseq2 | biomart 登録 | `register/biomart_lookup.tsv` に `<g>` の行 |
 | enrich | enrichment マップ + lib | `register/genome_enrichment_map.tsv` に `<g>` + enrichment lib 準備済み |
 
@@ -63,7 +63,7 @@ lib のルートは `${PIC_LIB:-$HOME/local/lib/pic}`。
 LIB="${PIC_LIB:-$HOME/local/lib/pic}"
 pic mapping --help          # 末尾に登録済み pic genome 一覧が出る
 pic manage-biomart --help   # 末尾に登録済み biomart genome 一覧が出る
-ls "$LIB/hisat2_index/<g>/" "$LIB/register/"
+ls "$LIB/star_index/<g>/" "$LIB/register/"
 ```
 
 - **全て揃っている → そのまま続行。**
@@ -72,6 +72,7 @@ ls "$LIB/hisat2_index/<g>/" "$LIB/register/"
   | 欠けているもの | 整備コマンド |
   |----------------|--------------|
   | mapping 参照 | `pic build-genome --genome <g> --fasta <path> --gtf <path>` |
+  | STAR index だけ | `pic build-star-index --genome <g> [--fasta <path>]` |
   | biomart | `pic manage-biomart --register --genome <g> --dataset <dataset> [--source <src>]`(まず `pic manage-biomart --list-datasets` で dataset 名を確認) |
   | enrichment lib | `pic enrich --prepare-libs --genome <g>` |
 

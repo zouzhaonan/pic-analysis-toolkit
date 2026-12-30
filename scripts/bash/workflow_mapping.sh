@@ -97,6 +97,13 @@ prepare_mapping_input_fastq() {
   fi
 }
 
+# サンプルの barcode (カンマ連結)。複数 barcode を 1 サンプルに合算する場合は
+# sample_sheet に同名の行が複数あるので、その全 barcode を集める。
+sample_barcodes() {
+  local sample_name="$1"
+  awk -F'\t' -v s="$sample_name" 'NR>1 && $4==s && !seen[$3]++ {printf "%s%s", (n++ ? "," : ""), $3}' "$FORMATTED_SAMPLE_SHEET"
+}
+
 # RT プライマー由来リードを除去する。
 #
 # RT プライマーは [Read1部位][UMI 6][バーコード 6][tt][dT 22][V] という構造で、
@@ -104,22 +111,20 @@ prepare_mapping_input_fastq() {
 #   [UMI 6][自分のバーコード][polyT...]
 # という配列になる。中身がほぼ polyT なのでゲノムの A/T リッチ座位に貼りつき、
 # 同一バーコードのリードが同一座位に集中するため、バーコード特異的な偽遺伝子を生む。
-# trim_galore の -a (3' アダプタ) では捕捉できないので、ここで明示的に落とす。
+# 3' アダプタの trim では捕捉できないので、ここで明示的に落とす。
 # 実測では全リードの約 1% がこれに該当する。
 filter_primer_derived_reads() {
   local sample_name="$1"
   local barcode filtered
 
   [[ "${FILTER_PRIMER_READS:-0}" = 1 ]] || return 0
-  # 複数 barcode を 1 サンプルに合算する場合は sample_sheet に同名の行が複数あるので、
-  # その全 barcode を集める (カンマ連結)。
-  barcode="$(awk -F'\t' -v s="$sample_name" 'NR>1 && $4==s && !seen[$3]++ {printf "%s%s", (n++ ? "," : ""), $3}' "$FORMATTED_SAMPLE_SHEET")"
+  barcode="$(sample_barcodes "$sample_name")"
   if [[ -z "$barcode" ]]; then
     printf "[WARN] barcode not found for %s; skip primer-read filter\n" "$sample_name" >>"$MAPPING_JOB_LOG"
     return 0
   fi
 
-  # trim_galore は入力ファイル名から出力名 (<base>_trimmed.fq.gz) を決めるため、
+  # trim_galore (legacy) は入力ファイル名から出力名 (<base>_trimmed.fq.gz) を決めるため、
   # フィルタ後のファイルは ${MAPPING_JOB_PREFIX}.fastq.gz に揃える必要がある。
   # 入力が既に同じパス (simulation の subsample 済み) の場合に備えて一時ファイル経由で置き換える。
   filtered="${MAPPING_JOB_PREFIX}.fastq.gz"
@@ -148,9 +153,29 @@ filter_primer_derived_reads() {
   INPUT_FASTQ="$filtered"
 }
 
-run_trim_galore() {
-  trim_galore -j "$THREADS" -o "$TMP_DIR" -a "GATCGTCGGACT" \
-    --no_report_file --suppress_warn "$INPUT_FASTQ" >>"$MAPPING_JOB_LOG" 2>&1
+# trim。標準は cutadapt。出力は ${MAPPING_JOB_PREFIX}_trimmed.fq.gz。
+run_trim_reads() {
+  if [[ "$PIPELINE" = "legacy" ]]; then
+    legacy_trim_reads
+  else
+    run_cutadapt "$@"
+  fi
+}
+
+# アダプタ・poly(A) と、短い cDNA の後ろに残る「poly(A) + その検体の barcode の逆相補」を切る。
+# --poly-a は末尾の A しか切らないので、poly(A) の後ろに barcode と UMI が続く読みは
+# -a A12<barcode の逆相補> で切る。複数 barcode を合算したサンプルでは barcode ごとに 1 つ渡す。
+run_cutadapt() {
+  local sample_name="$1"
+  local barcode adapters=()
+
+  while IFS= read -r barcode; do
+    [[ -n "$barcode" ]] || continue
+    adapters+=(-a "AAAAAAAAAAAA$(printf "%s" "$barcode" | rev | tr ACGT TGCA)")
+  done < <(sample_barcodes "$sample_name" | tr ',' '\n'; echo)
+
+  cutadapt -j "$THREADS" --nextseq-trim=20 -a "$PIC_TRIM_ADAPTER" "${adapters[@]}" --poly-a -m 20 \
+    -o "${MAPPING_JOB_PREFIX}_trimmed.fq.gz" "$INPUT_FASTQ" >>"$MAPPING_JOB_LOG" 2>&1
 }
 
 cleanup_subsampled_fastq() {
@@ -161,16 +186,31 @@ cleanup_subsampled_fastq() {
   fi
 }
 
+# 使ったツールの版 (key は version__<ツール>)。レポートの Tools に出す。
+write_tool_versions() {
+  printf "version__cutadapt\t%s\n" "$(cutadapt --version 2>/dev/null || true)"
+  printf "version__star\t%s\n" "$(STAR --version 2>/dev/null || true)"
+  printf "version__samtools\t%s\n" "$(samtools --version 2>/dev/null | awk 'NR == 1 { print $2 }' || true)"
+  printf "version__featurecounts\t%s\n" "$(featureCounts -v 2>&1 | awk '$1 == "featureCounts" { sub(/^v/, "", $2); print $2 }' || true)"
+  printf "version__umi_tools\t%s\n" "$(umi_tools --version 2>/dev/null | awk '{ print $NF }' || true)"
+}
+
 # 実行時パラメータを summary/analysis_params.tsv に key<TAB>value で記録する。
 # HTML レポートがこれを読み、Materials & Methods に実際のコマンドを表示する。
 write_analysis_params() {
   local f="${SUMMARY_DIR}/analysis_params.tsv"
   {
     printf "key\tvalue\n"
-    printf "hisat2_very_sensitive\t%s\n" "$HISAT2_VERY_SENSITIVE"
-    printf "hisat2_score_min\t%s\n" "${HISAT2_SCORE_MIN:-}"
-    printf "filter_primer_reads\t%s\n" "${FILTER_PRIMER_READS:-0}"
-    printf "trim_adapter\t%s\n" "GATCGTCGGACT"
+    if [[ "$PIPELINE" = "legacy" ]]; then
+      legacy_write_analysis_params
+    else
+      printf "pipeline\t%s\n" "$PIPELINE"
+      printf "filter_primer_reads\t%s\n" "${FILTER_PRIMER_READS:-0}"
+      printf "trim_adapter\t%s\n" "$PIC_TRIM_ADAPTER"
+      printf "umi_args\t%s\n" "${PIC_UMI_ARGS[*]}"
+      printf "star_args\t%s\n" "${PIC_STAR_ARGS[*]}"
+      write_tool_versions
+    fi
     printf "featurecounts_strand\t%s\n" "1"
     printf "count_mode\t%s\n" "${COUNT_MODE:-exon}"
     # 大きな染色体で CSI にしたときだけ書く (BAI の通常のゲノムではこの行は無く、従来と同じ)。
@@ -180,44 +220,38 @@ write_analysis_params() {
   } >"$f"
 }
 
-run_hisat2_alignment() {
+# 整列。標準は STAR。出力は ${MAPPING_JOB_PREFIX}.bam (位置で並べ替え済み) と log/<stem>.mapping.log。
+run_alignment() {
+  if [[ "$PIPELINE" = "legacy" ]]; then
+    legacy_align_reads "$@"
+  else
+    run_star_alignment "$@"
+  fi
+}
+
+# STAR の BAM は一意の読みの MAPQ が 255、NH が当たった場所の数。多重の読みは場所ごとに 1 行書かれ、
+# featureCounts が NH を見て捨てる (-M を付けない)。XS は付かない (--outSAMattributes に入れない) ので、
+# featureCounts -R BAM が足す XS:Z とぶつからない。
+# Log.final.out を log/<stem>.mapping.log に置く (mapping_sum.awk が読む)。
+run_star_alignment() {
   local genome_name="$1"
-  local hisat2_args=()
-  local view_args=()
-  local hisat2_index_prefix
+  local star_prefix="${MAPPING_JOB_PREFIX}.star."
 
-  hisat2_index_prefix="$(pic_get_hisat2_index_prefix "$genome_name")"
-
-  if [[ "$HISAT2_VERY_SENSITIVE" = 1 ]]; then
-    hisat2_args+=(--very-sensitive)
-  fi
-
-  # --score-min のみを緩める運用 (--very-sensitive より高速で効果は同等)。
-  # --very-sensitive と併用された場合は、後から渡すこちらが優先される。
-  if [[ -n "${HISAT2_SCORE_MIN:-}" ]]; then
-    hisat2_args+=(--score-min "$HISAT2_SCORE_MIN")
-  fi
-
-  # exon+intron: hisat2 の XS:A (スプライスの鎖) と XN:i を外す。featureCounts -R BAM は
-  # XS:Z (割り当ての結果) と XN を後ろに足すだけなので、残すと XS が 2 つになり、
-  # samtools view -d XS:Unassigned_NoFeatures で 2 段目の読みを選べない。
-  if [[ "${COUNT_MODE:-exon}" = "exon+intron" ]]; then
-    view_args+=(-x XS -x XN)
-  fi
-
-  # --mm: 索引をメモリマップで読む。同時に走る hisat2 (--jobs や --sample を並べたとき) が
-  # 索引をページキャッシュで共有するので、1 本ごとに索引分 (mm10 で約 4 GB) を持たなくなる。
-  # 実測 (mm10, 4.9M reads, -p 8): RssAnon 3971 -> 97 MB/本、4 本同時で 15.9 -> 0.4 GB。
-  # 時間は同等以下 (4 本同時 74 -> 66 秒)、整列結果 (並べ替えた SAM 本体) は同一。
+  # 前に止まった STAR の一時ディレクトリが残っていると STAR は始まらない。
+  safe_rm_rf "${star_prefix}_STARtmp"
   {
-    hisat2 -p "$THREADS" --mm \
-      -x "$hisat2_index_prefix" \
-      "${hisat2_args[@]}" \
-      -U "${MAPPING_JOB_PREFIX}_trimmed.fq.gz" \
-      --summary-file "${MAPPING_JOB_SUMMARY}" |
-      samtools view -@ "$THREADS" -huS "${view_args[@]}" |
-      samtools sort -@ "$THREADS" -o "${MAPPING_JOB_PREFIX}.bam"
-  } >>"$MAPPING_JOB_LOG" 2>&1
+    STAR --runThreadN "$THREADS" \
+      --genomeDir "$(pic_get_star_index_dir "$genome_name")" \
+      --readFilesIn "${MAPPING_JOB_PREFIX}_trimmed.fq.gz" --readFilesCommand gzip -dc \
+      "${PIC_STAR_ARGS[@]}" \
+      --outSAMtype BAM Unsorted --outStd BAM_Unsorted \
+      --outFileNamePrefix "$star_prefix" |
+      samtools sort -@ "$THREADS" -o "${MAPPING_JOB_PREFIX}.bam" -
+  } >>"$MAPPING_JOB_LOG" 2>&1 || {
+    [[ ! -f "${star_prefix}Log.out" ]] || tail -n 20 "${star_prefix}Log.out" >>"$MAPPING_JOB_LOG"
+    return 1
+  }
+  mv "${star_prefix}Log.final.out" "$MAPPING_JOB_SUMMARY"
 }
 
 run_feature_counts() {
@@ -327,6 +361,7 @@ finalize_mapping_bam() {
 }
 
 cleanup_mapping_job_files() {
+  rm -f "${MAPPING_JOB_PREFIX}".star.{Log.out,Log.progress.out,Log.std.out,SJ.out.tab}
   rm -f "${MAPPING_JOB_PREFIX}"{.fastq.gz,.fastq.gz.tmp,_trimmed.fq.gz,.bam.featureCounts.bam,.bam,.feature.tsv}
   # exon+intron の 2 段目の中間物
   rm -f "${MAPPING_JOB_PREFIX}"{.exon.bam,.nofeature.bam,.nofeature.bam.featureCounts.bam,.counted.bam,.intron.feature.tsv} \
@@ -355,14 +390,14 @@ run_single_mapping_job() {
 
   filter_primer_derived_reads "$sample_name"
 
-  run_trim_galore || {
+  run_trim_reads "$sample_name" || {
     cleanup_subsampled_fastq "$read_limit"
     show_mapping_job_log_tail "$sample_name" "$read_limit"
     return 1
   }
 
   cleanup_subsampled_fastq "$read_limit"
-  run_hisat2_alignment "$genome_name" || {
+  run_alignment "$genome_name" || {
     show_mapping_job_log_tail "$sample_name" "$read_limit"
     return 1
   }
@@ -489,12 +524,16 @@ map_and_count_feature() {
   exec_mapping_jobs
 }
 
+# UMI のまとめ方。数えるとき (umi_tools count) と bigWig の重複除去 (umi_tools dedup) の両方に使う。
+# 変えるときはここだけを変える (レポートの Methods は analysis_params の umi_args から書く)。
+# 今は 遺伝子 (XT) × barcode × UMI の完全一致。座標は使わない (IVT 後の hexamer で同じ分子の位置がずれるため)。
+declare -gar PIC_UMI_ARGS=(--method=unique --per-gene --per-cell --gene-tag=XT)
+
 run_umi_count_for_bam() {
   local input_bam="$1"
   local output_table="$2"
 
-  umi_tools count --method=unique --log2stderr \
-    --per-gene --per-cell --gene-tag=XT \
+  umi_tools count "${PIC_UMI_ARGS[@]}" --log2stderr \
     -I "$input_bam" -S "$output_table" >/dev/null 2>&1
 }
 
@@ -605,8 +644,7 @@ run_umi_dedup() {
   local input_bam="$1"
   local output_bam="$2"
 
-  umi_tools dedup --method=unique --log2stderr \
-    --per-gene --per-cell --gene-tag=XT \
+  umi_tools dedup "${PIC_UMI_ARGS[@]}" --log2stderr \
     -I "$input_bam" -S "$output_bam" >/dev/null 2>&1
 }
 
@@ -733,7 +771,7 @@ run_primary_command() {
 # ---------------------------------------------------------------------------
 # サンプル単位の mapping (pic mapping --sample / --collect / --resume)
 #
-# 1 サンプルの仕事 (除去 -> trim -> hisat2 -> featureCounts -> sort/index ->
+# 1 サンプルの仕事 (除去 -> trim -> 整列 -> featureCounts -> sort/index ->
 # UMI 数え -> dedup -> BigWig) を、ほかのサンプルと独立に回せるようにする。
 # 呼ぶコマンドと引数は一括の pic mapping と同じなので、出力も同じになる。
 #
@@ -809,6 +847,7 @@ write_sample_done_marker() {
     printf "sample\t%s\n" "$sample_name"
     printf "genome\t%s\n" "$genome_name"
     printf "count_mode\t%s\n" "${COUNT_MODE:-exon}"
+    [[ "$PIPELINE" = "legacy" ]] || printf "pipeline\t%s\n" "$PIPELINE"
     printf "finished_at\t%s\n" "$(date '+%Y-%m-%dT%H:%M:%S%z')"
     printf "pic_version\t%s\n" "$(cat "${PIC_ROOT}/VERSION" 2>/dev/null || echo unknown)"
   } >"${marker}.tmp"
@@ -894,15 +933,21 @@ collect_mapping_outputs() {
     return 1
   fi
 
-  # 済んだサンプルの数え方 (.done の count_mode。無い古い印は exon) が、今の --count-mode と同じか。
+  # 済んだサンプルの数え方 (.done の count_mode。無い古い印は exon) と流れ (pipeline。無い印は legacy) が、
+  # 今の --count-mode / --pipeline と同じか。
   local mismatch
   mismatch="$(while IFS= read -r sample_name; do
-    awk -F'\t' -v s="$sample_name" -v want="${COUNT_MODE:-exon}" '
-      $1 == "count_mode" { m = $2 } END { if (m == "") m = "exon"; if (m != want) print s " (" m ")" }' \
+    awk -F'\t' -v s="$sample_name" -v want="${COUNT_MODE:-exon}" -v wantp="$PIPELINE" '
+      $1 == "count_mode" { m = $2 } $1 == "pipeline" { p = $2 }
+      END {
+        if (m == "") m = "exon"
+        if (p == "") p = "legacy"
+        if (m != want || p != wantp) print s " (--count-mode " m " --pipeline " p ")"
+      }' \
       "$(sample_done_marker "$sample_name")"
   done < <(cut -f4 "$JOB_QUEUE"))"
   if [[ -n "$mismatch" ]]; then
-    handle_error "These samples were counted with another --count-mode (now: ${COUNT_MODE:-exon}):"
+    handle_error "These samples were processed with other settings (now: --count-mode ${COUNT_MODE:-exon} --pipeline ${PIPELINE}):"
     printf "%s\n" "$mismatch" >&2
     return 1
   fi
