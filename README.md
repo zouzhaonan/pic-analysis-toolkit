@@ -30,6 +30,7 @@ Download the latest `pic-channel.zip` from the [Download Page](https://github.co
 
 | 場所 / Location | 中身 / Contents |
 | --- | --- |
+| `bw/` | サンプルごとの CPM の bigWig: `<sample>_umi.cpm.bw`（両鎖の合算）、`<sample>_umi.cpm.plus.bw`（+ 鎖の遺伝子）、`<sample>_umi.cpm.minus.bw`（− 鎖の遺伝子）。値はどれも正で、plus + minus = 合算 / CPM bigWig per sample: both strands, + strand genes, − strand genes (all positive; plus + minus = both) |
 | `summary/` | mapping_sum, deftable, aggregate_profile |
 | `deseq2/` | 検定の結果 / statistics (`stats_<run>_<genome>.csv`, `DEG_<run>_<genome>/` ...) |
 | `enrich/` | ORA/GSEA の結果 / ORA/GSEA results (`ORA/<method>/`, `GSEA/<method>/`) |

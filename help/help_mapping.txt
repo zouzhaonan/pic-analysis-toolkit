@@ -99,6 +99,17 @@ Per-sample mode (requires --demux-fastq-dir; not with --simulation):
                              restart a stopped run without losing finished
                              samples.
 
+BigWig files (made for every sample; CPM of the deduplicated reads
+assigned to genes):
+  bw/<sample>_umi.cpm.bw        both strands together
+  bw/<sample>_umi.cpm.plus.bw   reads on the + strand = expression of + strand genes
+  bw/<sample>_umi.cpm.minus.bw  reads on the - strand = expression of - strand genes
+                             All values are positive and use the same denominator
+                             (all these reads of the sample), so plus +
+                             minus = both. Samples finished by a version of pic
+                             without the two strand files are kept as they are
+                             by --sample / --resume / --collect.
+
 Examples:
   pic mapping \
     --sample-sheet /path/sample.tsv \

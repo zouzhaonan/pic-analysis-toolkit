@@ -86,6 +86,9 @@ Only with --pipeline legacy:
 
 Output layout:
   <out-dir>/                 mapping artifacts (counts, bam, bw ...)
+  <out-dir>/bw/              CPM BigWig per sample: <sample>_umi.cpm.bw (both
+                             strands), .plus.bw / .minus.bw (genes on the + / -
+                             strand)
   <out-dir>/summary/         summary tables (mapping_sum, deftable,
                              aggregate_profile, analysis_params)
   <out-dir>/deseq2/          statistics and result tables (genome encoded in

@@ -682,9 +682,31 @@ convert_to_umi() {
   wait
 }
 
+# 重複を除いた bam の coverage を CPM にして bw/<name> を作る。4 つ目より後ろは bedtools genomecov に足す引数。
+coverage_to_bw() {
+  local umi_bam="$1" count="$2" sizes="$3" name="$4"
+  shift 4
+
+  bedtools genomecov -split -bg "$@" -ibam "$umi_bam" | awk -v count="$count" '{
+    $4 = $4 * 1000000 / count
+    print
+  }' | sort -k1,1 -k2,2n | sed 's/chrMT/chrM/g' >"$TMP_DIR/$name.bg" || return 1
+
+  # bedGraphToBigWig は空の入力で失敗する。その鎖の読みが無ければ、値 0 の 1 塩基だけを書く。
+  if [[ "$count" != 0 && ! -s "$TMP_DIR/$name.bg" ]]; then
+    awk -v OFS="\t" 'NR == 1 { print $1, 0, 1, 0 }' "$sizes" >"$TMP_DIR/$name.bg"
+  fi
+
+  bedGraphToBigWig "$TMP_DIR/$name.bg" "$sizes" "$BIGWIG_DIR/$name" || return 1
+  rm -f "$TMP_DIR/$name.bg"
+}
+
+# 1 サンプルの bigWig を 3 本作る: 両鎖の合算と、+ 鎖・- 鎖の別。
+# 読みの向きは遺伝子の向きと同じ (featureCounts -s 1) なので、plus は + 鎖、minus は - 鎖の遺伝子の発現。
+# どれも値は正で、CPM の分母は同じ (そのサンプルの重複を除いた全読み数)。plus と minus を足すと合算になる。
 single_bam_to_bw() {
   local job_id="$1"
-  local umi_bam count bn fn genome sample
+  local umi_bam count genome sample sizes
 
   read -r genome sample < <(
     sed -n "${job_id}p" "$JOB_QUEUE" | cut -f2,4
@@ -692,16 +714,11 @@ single_bam_to_bw() {
 
   umi_bam="${UMI_BAM_DIR}/${sample}_umi.bam"
   count=$(samtools view -c "$umi_bam")
-  bn="$(basename "$umi_bam")"
-  fn=${bn/umi.bam/umi.cpm.bw}
+  sizes="$(chrom_sizes_file "$genome")"
 
-  bedtools genomecov -split -bg -ibam "$umi_bam" | awk -v count="$count" '{
-    $4 = $4 * 1000000 / count
-    print
-  }' | sort -k1,1 -k2,2n | sed 's/chrMT/chrM/g' >"$TMP_DIR/$fn.bg"
-
-  bedGraphToBigWig "$TMP_DIR/$fn.bg" "$(chrom_sizes_file "$genome")" "$BIGWIG_DIR/$fn"
-  rm -f "$TMP_DIR/$fn.bg"
+  coverage_to_bw "$umi_bam" "$count" "$sizes" "${sample}_umi.cpm.bw" || return 1
+  coverage_to_bw "$umi_bam" "$count" "$sizes" "${sample}_umi.cpm.plus.bw" -strand + || return 1
+  coverage_to_bw "$umi_bam" "$count" "$sizes" "${sample}_umi.cpm.minus.bw" -strand - || return 1
 }
 
 bam_to_bw() {
@@ -816,6 +833,7 @@ reset_sample_outputs() {
     "${BAM_DIR}/${sample_name}.bam.tmp."*.bam \
     "${COUNTS_DIR}/${sample_name}.txt" "${COUNTS_DIR}/${sample_name}.txt.gz" \
     "${BIGWIG_DIR}/${sample_name}_umi.cpm.bw" \
+    "${BIGWIG_DIR}/${sample_name}_umi.cpm.plus.bw" "${BIGWIG_DIR}/${sample_name}_umi.cpm.minus.bw" \
     "${LOG_DIR}/${sample_name}.mapping_tools.log" "${LOG_DIR}/${sample_name}.mapping.log" \
     "${LOG_DIR}/${sample_name}.feature.tsv.summary" "$(sample_done_marker "$sample_name")" \
     "${LOG_DIR}/${sample_name}.intron.feature.tsv.summary" \
@@ -898,7 +916,9 @@ process_single_sample() (
       exit 1
     fi
     single_bam_to_bw 1
-    if [[ ! -s "${BIGWIG_DIR}/${sample_name}_umi.cpm.bw" ]]; then
+    if [[ ! -s "${BIGWIG_DIR}/${sample_name}_umi.cpm.bw" ||
+      ! -s "${BIGWIG_DIR}/${sample_name}_umi.cpm.plus.bw" ||
+      ! -s "${BIGWIG_DIR}/${sample_name}_umi.cpm.minus.bw" ]]; then
       handle_error "BigWig generation failed for ${sample_name}."
       exit 1
     fi
@@ -968,7 +988,13 @@ collect_mapping_outputs() {
   generate_deftables
   mapping_sum
 
-  if ! can_generate_bigwig; then
+  if can_generate_bigwig; then
+    # 鎖別の bigWig を作る前の版で済んだサンプルは、済んだものとして扱う (作り直さない)。
+    while IFS= read -r sample_name; do
+      [[ -s "${BIGWIG_DIR}/${sample_name}_umi.cpm.plus.bw" && -s "${BIGWIG_DIR}/${sample_name}_umi.cpm.minus.bw" ]] ||
+        log_info "No strand-specific BigWig for ${sample_name} (finished by an earlier version of pic); kept as is"
+    done < <(cut -f4 "$JOB_QUEUE")
+  else
     handle_error "Skipping BigWig generation because one or more chrom size files are missing."
     handle_error "Run mapping again after preparing the required chrom size files."
   fi
