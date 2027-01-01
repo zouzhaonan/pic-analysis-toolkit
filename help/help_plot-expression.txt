@@ -6,6 +6,8 @@ Overview:
 
 Required options:
   --count <path>         deseq2 output normalizedCountTable_*.csv
+                         (TMM-normalized CPM; size-factor normalized counts
+                         when made with --pipeline legacy)
   --deftable <path>      Deftable TSV used for deseq2 input
   --gene-list <path>     Text file with one ID/gene name per line
   --out <path>           Output PDF path

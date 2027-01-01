@@ -3,7 +3,7 @@
 #       report_build.R (ローダ) 経由で source する。単体では動作しない。
 
 # ---------------------------------------------------------------------------
-# DESeq2: contrast ごとの MA / volcano (plotly)
+# contrast ごとの MA / volcano (plotly)
 # ---------------------------------------------------------------------------
 
 scatter_traces_by_dir <- function(df, x, y, numerator, denominator, hovertemplate, group_pal = NULL) {
@@ -113,12 +113,13 @@ build_contrast_plots <- function(reg, stats, deg_counts, fdr, id_prefix = "", st
       dfMA <- data.frame(x = base[idxMA], y = lfc[idxMA], gene = gene[idxMA], dir = dir[idxMA],
                          cd1 = padj[idxMA], cd2 = pval[idxMA], stringsAsFactors = FALSE)
       if (has_ei) dfMA <- cbind(dfMA, ei_cd(idxMA))
-      ht <- paste0("<b>%{text}</b><br>baseMean: %{x:.3g}<br>log<sub>2</sub>FC: %{y:.2f}<br>p.adjust: %{customdata[0]:.3g}",
+      mean_lab <- if (isTRUE(getOption("pic.report.cpm"))) "mean CPM" else "baseMean"
+      ht <- paste0("<b>%{text}</b><br>", mean_lab, ": %{x:.3g}<br>log<sub>2</sub>FC: %{y:.2f}<br>p.adjust: %{customdata[0]:.3g}",
                    ei_ht, "<extra></extra>")
       tr <- scatter_traces_by_dir(dfMA, "x", "y", numerator, denominator, ht, group_pal)
       id <- sprintf("%sma_%s", id_prefix, flab)
       layout <- list(
-        xaxis = list(title = "mean expression (baseMean)", type = "log"),
+        xaxis = list(title = sprintf("mean expression (%s)", mean_lab), type = "log"),
         yaxis = list(title = lfc_lab, zeroline = TRUE),
         hovermode = "closest", margin = list(l = 64, r = 20, t = 28, b = 46),
         legend = legend_top
@@ -275,7 +276,7 @@ build_aggregate_html <- function(reg, base_dir, id_prefix = "", proj_dir = NULL,
          paste(blocks, collapse = ""), '</div>')
 }
 
-# 正規化カウント (normalizedCountTable) を id 付きで登録する (HTML に埋め込む用)。
+# 補正した発現 (normalizedCountTable。標準は CPM) を id 付きで登録する (HTML に埋め込む用)。
 # stats があれば pvalue 最小の 10 遺伝子を default として保持する。
 register_expr_data <- function(reg, id, deseq2_dir, project, group_map, group_pal, stats = NULL, sample_order = NULL, group_order = NULL) {
   f <- file.path(deseq2_dir, sprintf("normalizedCountTable_%s.csv", project))
@@ -348,6 +349,7 @@ register_expr_data <- function(reg, id, deseq2_dir, project, group_map, group_pa
     pval = pval,
     fdr = pic_plot_spec()$defaults$fdr
   )
+  if (isTRUE(getOption("pic.report.cpm"))) reg$expr[[id]]$unit <- "CPM"   # 縦軸の名前 (無ければ Normalized count)
   TRUE
 }
 
@@ -363,66 +365,16 @@ build_expression_section <- function(reg, deseq2_dir, project, group_map, group_
     '<section id="%s"><h2>%s</h2>',
     '<p class="pic-note">Compare the expression of individual genes across sample groups. ',
     'Each gene gets its own panel with its own y-axis scale (starting at 0), so compare heights within a panel, not across panels. ',
-    'Each box shows the distribution of normalized counts for one group; dots are individual samples.</p>',
+    'Each box shows the distribution of %s for one group; dots are individual samples.</p>',
     '<p class="pic-note">A gene name turns <b style="color:#d7301f">red</b> when its adjusted p-value (padj) ',
     'is below the significance threshold (FDR = %s) in at least one comparison between the shown groups.</p>',
     '%s',
     '<div class="pic-expr" data-expr="%s">',
     '<div class="pic-expr-side"><div class="pic-expr-msg"></div>%s</div>',
     '<div class="pic-expr-plots"></div></div></section>'),
-    section_id, html_escape(heading), format(fdr, trim = TRUE),
+    section_id, html_escape(heading), if (isTRUE(getOption("pic.report.cpm"))) "CPM (TMM-normalized)" else "normalized counts",
+    format(fdr, trim = TRUE),
     src_note(report_rel_path(countf, proj_dir)), id, tree)
-}
-
-# DEG クラスタの挙動 (group ごとの rlog 分布) を facet で示す図。
-# 各 cluster_N が何を意味するか (どの group で高い/低い) を ORA の前に提示する。
-build_cluster_profile_png <- function(deseq2_dir, project, tmp_dir, group_pal = NULL) {
-  f <- file.path(degcluster_dir_of(deseq2_dir, project), sprintf("DEGCluster_profile_%s.csv", project))
-  if (!file.exists(f)) return(NULL)
-  prof <- suppressMessages(readr::read_csv(f, show_col_types = FALSE, progress = FALSE))
-  if (nrow(prof) == 0 || !all(c("rlog_expr", "cluster_id", "group") %in% colnames(prof))) return(NULL)
-
-  # cluster ラベルに遺伝子数を付与
-  summ_f <- file.path(degcluster_dir_of(deseq2_dir, project), sprintf("DEGCluster_summary_%s.csv", project))
-  if (file.exists(summ_f)) {
-    summ <- suppressMessages(readr::read_csv(summ_f, show_col_types = FALSE, progress = FALSE))
-    nmap <- stats::setNames(summ$gene_count, summ$cluster_id)
-    prof$cluster_lab <- ifelse(
-      prof$cluster_id %in% names(nmap),
-      sprintf("%s (n=%s)", prof$cluster_id, nmap[prof$cluster_id]),
-      as.character(prof$cluster_id)
-    )
-  } else {
-    prof$cluster_lab <- as.character(prof$cluster_id)
-  }
-  prof$group <- factor(prof$group, levels = unique(as.character(prof$group)))
-
-  p <- ggplot2::ggplot(prof, ggplot2::aes(x = .data$group, y = .data$rlog_expr, color = .data$group, fill = .data$group)) +
-    ggplot2::geom_boxplot(width = 0.6, outlier.shape = NA, alpha = 0.5, linewidth = 0.3) +
-    ggplot2::facet_wrap(~cluster_lab, scales = "free_y") +
-    ggplot2::theme_bw() +
-    ggplot2::theme(
-      axis.text.x = ggplot2::element_text(angle = 45, hjust = 1, size = 8),
-      legend.position = "none",
-      strip.background = ggplot2::element_blank()
-    ) +
-    ggplot2::labs(x = NULL, y = "rlog expression")
-  p <- tryCatch(
-    p + ggbeeswarm::geom_quasirandom(method = "pseudorandom", size = 0.25, alpha = 0.6),
-    error = function(e) p
-  )
-  if (!is.null(group_pal)) {
-    gp <- group_pal[names(group_pal) %in% levels(prof$group)]
-    p <- p + ggplot2::scale_color_manual(values = gp) + ggplot2::scale_fill_manual(values = gp)
-  }
-
-  ncl <- length(unique(prof$cluster_id))
-  ncol <- min(3, max(1, ncl))
-  nrow_f <- ceiling(ncl / ncol)
-  h <- max(2.6, min(12, 1.2 + nrow_f * 2.2))
-  png_path <- file.path(tmp_dir, "cluster_profile.png")
-  ggplot2::ggsave(png_path, plot = p, width = 10, height = h, dpi = 120, limitsize = FALSE)
-  png_data_uri(png_path)
 }
 
 # 箱ひげの値 (plotly の箱ひげを値から描くとき用)。四分位は quantile の type 7 (plotly の既定 "linear" と同じ線形補間)、
@@ -516,7 +468,7 @@ build_cluster_profile_plotly <- function(deseq2_dir, project, group_pal = NULL) 
     xaxis = list(type = "category", categoryorder = "array", categoryarray = as.list(unname(cl_labels)),
                  tickangle = 0, ticks = "", showline = TRUE, mirror = TRUE, linecolor = "#cdd7e2",
                  range = list(-0.5, ncl - 0.5), fixedrange = TRUE),
-    yaxis = list(title = list(text = "rlog expression"), rangemode = "tozero", zeroline = FALSE,
+    yaxis = list(title = list(text = if (isTRUE(getOption("pic.report.cpm"))) "log<sub>2</sub> CPM" else "rlog expression"), rangemode = "tozero", zeroline = FALSE,
                  automargin = TRUE, showline = TRUE, mirror = TRUE, linecolor = "#cdd7e2"),
     shapes = shapes
   )

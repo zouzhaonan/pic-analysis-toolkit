@@ -28,27 +28,29 @@ Gene names in the tables (from the biomart cache of the genome):
   DEGCluster_gene_for_ora, and gene_name in PCA_rlogTop / DEGCluster_profile.
   gene_name is the gene ID itself when biomart has no name for it.
 
-Statistics:
-  edgeR quasi-likelihood F-test: filterByExpr(min.count = 3),
-  glmQLFit(robust = TRUE), glmQLFTest for every pair of groups. Columns of
-  stats_<project>.csv: baseMean (mean normalized count), log2FoldChange,
-  lfcSE (empty; edgeR has none), stat = sign(log2FC) * sqrt(F), pvalue, padj
-  (BH). Genes that fail the filter keep their row with only baseMean filled.
-  Without replicates (no residual degrees of freedom) edgeR cannot be fitted;
-  DESeq2 with a dispersion trend from the most stable genes is used instead.
-  The method is recorded as stats_method__<genome> in
-  summary/analysis_params.tsv and shown in the report's Methods.
-  --pipeline legacy uses DESeq2 (Wald test, no filtering) for every design.
+Statistics (edgeR for everything; the same for every design):
+  filterByExpr(min.count = 3), normLibSizes (TMM), glmQLFit(robust = TRUE),
+  glmQLFTest for every pair of groups. Columns of stats_<project>.csv:
+  baseMean (mean CPM), log2FoldChange, lfcSE (empty; edgeR has none),
+  stat = sign(log2FC) * sqrt(F), pvalue, padj (BH). Genes that fail the filter
+  keep their row with only baseMean filled.
+  Without replicates (no residual degrees of freedom), one common dispersion is
+  estimated by treating all samples as one group (edgeR User's Guide 2.12) and
+  glmFit / glmLRT is used (stat = sign(log2FC) * sqrt(LR)). These p-values only
+  mark where to look in the volcano / MA plots.
 
-Size factors:
-  DESeq2's standard median-of-ratios (estimateSizeFactors(type = "ratio")).
-  Library-size normalization (total UMI per sample) is used instead only when
-  median-of-ratios fails (error) or does not track sequencing depth
-  (degenerate, e.g. all size factors exactly 1 while depths differ).
-  The method used is recorded as size_factor_method__<genome> (ratio /
-  libsize) in summary/analysis_params.tsv, with the reason as
-  size_factor_fallback__<genome> (error / degenerate) when it switched,
-  and is shown in the report's Methods.
+Expression values:
+  normalizedCountTable, DEG_normalizedCountTable   CPM, TMM-normalized (cpm)
+  correlation                                      Pearson of the CPM
+  PCA_*, DEGCluster_* (column rlog_expr)           log2 CPM of the tested genes
+                                                   (cpm(log = TRUE))
+  The file and column names are kept from the DESeq2 version.
+
+--pipeline legacy uses DESeq2 instead: median-of-ratios size factors, Wald test
+  without filtering, size-factor normalized counts and rlog.
+
+The method is recorded in summary/analysis_params.tsv (stats_method__<genome>,
+size_factor_method__<genome> = TMM) and shown in the report's Methods.
 
 Prerequisite:
   Target genome must be registered with:
@@ -88,32 +90,32 @@ Optional options:
                             header after "group" (see pic mapping); mapping
                             copies it to the deftable. For an existing run,
                             add the column to summary/deftable_<project>.tsv.
-                          - rlog (blind) PCA / correlation are written as
-                            before; in addition the *covadj_* files hold the
+                          - PCA / correlation are written as before; in addition the *covadj_* files hold the
                             same views with the covariate effect removed by
                             limma::removeBatchEffect(x, batch = <covariate>,
                             design = model.matrix(~group)). The report can
                             switch between the two. DEG clusters
-                            (DEGCluster_*) use the covariate-removed rlog.
+                            (DEGCluster_*) use the covariate-removed values.
                           - The design is recorded in
                             summary/analysis_params.tsv and in the report's
                             Materials & Methods.
                         Pass the same --covariate (and --pipeline) to every --part.
-  --threads <n>         Run rlog alongside the fit and extract the
-                        contrasts in parallel (default: 1). Results are the
-                        same as with 1. Never starts more workers than there
-                        are contrasts.
-  --mem-gb <n>          Memory limit (GB) for the parallel workers; fewer
+  --threads <n>         Only used by --pipeline legacy: run rlog alongside the
+                        fit and extract the contrasts in parallel (default: 1;
+                        same results). edgeR runs on one thread in seconds.
+  --mem-gb <n>          Only used by --pipeline legacy: memory limit (GB) for
+                        the parallel workers; fewer
                         workers are started so that the estimated memory
                         stays under it (default: $PIC_MEM_GB, else no limit).
   --part <name>         Run only one part (default: all). Parts let a
                         scheduler run fit and rlog at the same time:
-                          fit      counts -> size factors -> test;
+                          fit      counts -> normalization -> test;
                                    writes stats, UMI_count,
                                    normalizedCountTable, DEG_count,
                                    DEG_normalizedCountTable, DEGList and
                                    summary/analysis_params.tsv
-                          rlog     counts -> size factors -> rlog (blind);
+                          rlog     counts -> normalization -> log2 CPM (legacy:
+                                   rlog);
                                    writes correlation and PCA_<project>/*.
                                    Does not need fit.
                           cluster  needs fit and rlog; writes

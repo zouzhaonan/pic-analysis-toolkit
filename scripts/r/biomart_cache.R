@@ -1,5 +1,5 @@
 # 役割:
-#   DESeq2 側で biomart lookup と cache を読む処理をまとめる。
+#   pic deseq2 で biomart lookup と cache を読む処理をまとめる。
 # 入力:
 #   genome 名、biomart_lookup_file。
 # 出力:

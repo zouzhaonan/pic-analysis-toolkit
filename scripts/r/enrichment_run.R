@@ -1,5 +1,5 @@
 # 役割:
-#   DESeq2 stats から ORA (degPatterns のクラスタ) と GSEA (比較ごと) を回し、CSV を書く。
+#   検定の stats から ORA (degPatterns のクラスタ) と GSEA (比較ごと) を回し、CSV を書く。
 # 並べ方:
 #   method × cluster (ORA) と method × 比較 (GSEA) をすべて 1 つの job の並びにし、
 #   重いもの (GSEA、遺伝子セットの多い method) から順に --threads 本ずつ fork で回す。

@@ -1,5 +1,5 @@
 # 役割:
-#   DESeq2 stats から enrichment を実行する補助関数を提供する。
+#   検定の stats から enrichment を実行する補助関数を提供する。
 #   enrichment 資材は local gson を利用し、非対応種は human gson へフォールバックする。
 
 normalize_method_names <- function(methods) {

@@ -10,7 +10,7 @@
 # 出力:
 #   <out-dir>/            : mapping 成果物 (counts, bam, bw ...) と report_*.html / sample_sheet.tsv
 #   <out-dir>/summary/    : 集計/中間テーブル (mapping_sum, deftable, aggregate_profile)
-#   <out-dir>/deseq2/      : DESeq2 結果 (ファイル名 suffix <run>_<genome> で genome 識別)
+#   <out-dir>/deseq2/      : 検定の結果 (ファイル名 suffix <run>_<genome> で genome 識別)
 #   <out-dir>/enrich/      : ORA/GSEA 結果 (同上)
 # 注記:
 #   細かい調整 (--fdr / --methods 等) が必要な場合は deseq2 / enrich を
@@ -358,7 +358,7 @@ run_pipeline_subcommand() {
 
   if [[ "${#genomes[@]}" -eq 0 ]]; then
     handle_error "deftable が見つかりません: ${DEFTABLE_DIR}/deftable_*_${RUN_NAME}.tsv"
-    handle_error "mapping が DESeq2 用 deftable を生成したか確認してください。"
+    handle_error "mapping が deftable を生成したか確認してください。"
     exit 1
   fi
 

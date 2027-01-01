@@ -55,14 +55,16 @@ build_analysis_data_tabs <- function(reg, desc, base_dir, out_dir, id_prefix, fd
   msum_file <- { mf <- pic_list_summary(base_dir, "^mapping_sum__.*\\.tsv$"); if (length(mf) > 0) mf[[1]] else "" }
   # 全タブ共通のサンプル除外パネル (group -> sample の階層。report.js が状態を 1 つにまとめる)。
   # mapping_sum (この project のサンプルに絞り、sample_sheet 順に並べたもの) から作る。
-  # mapping_sum が無ければ "" (各節は従来の group トグル / PCA は rlog 行列のサンプルで作る)。
+  # mapping_sum が無ければ "" (各節は従来の group トグル / PCA は log の発現行列のサンプルで作る)。
   tree <- if (!is.null(msum) && all(c("sample", "group") %in% colnames(msum)))
     group_sample_tree_panel(as.character(msum$sample), as.character(msum$group), group_pal, group_map) else ""
   tree_or_null <- if (nzchar(tree)) tree else NULL
   # DEG の M-A / Volcano と Enrichment は group だけを選ぶ木 (結果が group 単位で、個々のサンプルの除外は効かない)
   tree_g <- if (nzchar(tree))
     group_sample_tree_panel(as.character(msum$sample), as.character(msum$group), group_pal, group_map, group_only = TRUE) else ""
-  count_mode <- pic_param(pic_read_analysis_params(base_dir), "count_mode", "exon")
+  run_params <- pic_read_analysis_params(base_dir)
+  count_mode <- pic_param(run_params, "count_mode", "exon")
+  options(pic.report.cpm = pic_is_tmm(run_params))   # 図の軸と表の説明の単位
   sec_jobs <- list(
     # 1. Mapping QC
     qc = function(r) if (!is.null(msum)) section_mapping_qc(msum, sid("qc"), "1. Mapping QC", report_rel_path(msum_file, out_dir), group_map, group_pal, count_mode) else "",
@@ -481,6 +483,11 @@ pic_param <- function(params, key, default = "") {
   if (is.null(v) || is.na(v)) default else as.character(v)
 }
 
+# 補正が TMM (標準の流れ) か。発現の表は CPM、PCA と DEG クラスタは log2 CPM になる。
+pic_is_tmm <- function(params) {
+  any(unlist(params[startsWith(names(params), "size_factor_method__")]) == "TMM")
+}
+
 build_overview_section <- function(run, genome, pre_steps = list(), extra_tools = character(0),
                                    params = list()) {
   code_block <- function(txt) sprintf('<pre class="pic-code">%s</pre>', txt)
@@ -502,9 +509,10 @@ build_overview_section <- function(run, genome, pre_steps = list(), extra_tools 
     rows <- split(opts, (seq_along(opts) - 1L) %/% 2L)
     paste(vapply(rows, function(r) paste0("    ", html_escape(paste(r, collapse = " ")), " \\\n"), character(1)), collapse = "")
   }
-  # どちらの流れの出力か (pipeline・stats_method__<genome> の行が無い出力は legacy / DESeq2)。
+  # どの流れの出力か (pipeline・stats_method__<genome> の行が無い出力は legacy / DESeq2)。
   legacy <- identical(pic_param(params, "pipeline", "legacy"), "legacy")
   edger <- identical(pic_param(params, paste0("stats_method__", genome)), "edgeR")
+  tmm <- pic_is_tmm(params)
   # 全ステップで使用するツール + バージョンを 1 箇所にまとめて表示 (extra_tools は先頭に)。
   # 版は mapping / deseq2 が記録した version__<ツール>。記録が無ければ recipe (src/recipe/meta.yaml) の版。
   ver <- function(label, key, default) {
@@ -517,7 +525,7 @@ build_overview_section <- function(run, genome, pre_steps = list(), extra_tools 
                  else c(ver("cutadapt", "cutadapt", "5.2"), ver("STAR", "star", "2.7.11b")),
                  ver("samtools", "samtools", "1.23.1"), ver("featureCounts", "featurecounts", "2.1.1"),
                  ver("UMI-tools", "umi_tools", "1.1.6"),
-                 if (edger) ver("edgeR", "edger", "4.4.0"), "DESeq2|1.46.0", "R|4.4.3")))
+                 if (edger) ver("edgeR", "edger", "4.4.0"), if (!tmm) "DESeq2|1.46.0", "R|4.4.3")))
 
   # 1 本でも 2^29 bp を超える染色体があると BAI を作れないので mapping は CSI (-c) にする。
   # analysis_params に bam_index=csi があるときだけ表示を変える (通常のゲノムは従来どおり)。
@@ -547,65 +555,7 @@ if (primer) '    -o trim/${sample}.fq.gz filter/${sample}.fastq.gz\n' else '    
 'samtools index%s map/${sample}.bam'), html_escape(genome), wrap_args(star_args), idx_opt)))
   }
 
-  # 実際に採用したサイズ因子の方法を反映する (deseq2_data.R の pic_set_size_factors)。
-  # 既定は ratio (DESeq2 標準の median-of-ratios)。ratio が error か退化 (深度を反映しない) のときは
-  # libsize (総 UMI) に切り替わり、その理由が size_factor_fallback__<genome> に残る。
-  # genome 別キーを優先し、旧出力 (genome 非依存キー) にはフォールバックする。
-  # キーの無い旧出力は poscounts の時代のものなので poscounts と表示する。
-  sf_method <- pic_param(params, paste0("size_factor_method__", genome),
-                         pic_param(params, "size_factor_method", "poscounts"))
-  sf_fallback <- pic_param(params, paste0("size_factor_fallback__", genome), "")
-  blind_disp <- identical(pic_param(params, paste0("dispersion_method__", genome), "group"), "stable_trend")
-  sf_note <- ""
-  if (identical(sf_method, "libsize")) {
-    sf_label <- "library-size"
-    why <- switch(sf_fallback,
-      error = "median-of-ratios size factors could not be computed",
-      degenerate = "median-of-ratios size factors did not track sequencing depth",
-      "")
-    sf_note <- if (nzchar(why)) {
-      paste0(' Size factors were set from total UMI counts because the ', why, '.')
-    } else ""
-    sf_code <- paste0(
-if (nzchar(why)) sprintf('<span class="c"># %s -&gt; library-size normalization</span>\n', why) else '',
-'lib &lt;- colSums(counts(dds))\n',
-'sizeFactors(dds) &lt;- lib / exp(mean(log(lib)))\n',
-if (blind_disp) '' else 'dds &lt;- DESeq(dds)\n')
-  } else if (identical(sf_method, "poscounts")) {
-    sf_label <- "poscounts"
-    sf_code <- if (blind_disp) 'dds &lt;- estimateSizeFactors(dds, type = "poscounts")\n'
-               else 'dds &lt;- DESeq(dds, sfType = "poscounts")\n'
-  } else {
-    sf_label <- "median-of-ratios"
-    sf_code <- if (blind_disp) 'dds &lt;- estimateSizeFactors(dds)  <span class="c"># median-of-ratios (type = "ratio")</span>\n'
-               else 'dds &lt;- DESeq(dds)  <span class="c"># median-of-ratios size factors (sfType = "ratio")</span>\n'
-  }
-  # n = 1 の Wald 検定で使った mu の下限 (deseq2_data.R の fit_deseq)。記録の無い旧出力は既定 0.5。
-  wald_minmu <- suppressWarnings(as.numeric(pic_param(params, paste0("wald_minmu__", genome), "0.5")))
-  if (!is.finite(wald_minmu)) wald_minmu <- 0.5
-  low_minmu <- blind_disp && wald_minmu < 0.5
-  if (blind_disp) {
-    sf_code <- paste0(sf_code,
-'nc &lt;- counts(dds, normalized = TRUE)\n',
-'rng &lt;- apply(log2(nc + 1), 1, function(x) diff(range(x)))\n',
-'ok &lt;- rowMeans(nc) &gt; 5\n',
-'ref &lt;- dds[ok &amp; rng &lt;= quantile(rng[ok], 0.5), ]\n',
-'design(ref) &lt;- ~1\n',
-'ref &lt;- estimateDispersionsFit(estimateDispersionsGeneEst(ref))\n',
-'dispersions(dds) &lt;- dispersionFunction(ref)(rowMeans(nc))\n',
-if (low_minmu) sprintf('dds &lt;- nbinomWaldTest(dds, minmu = %s)  # 0.5 &times; min/max size factor\n', format(wald_minmu))
-else 'dds &lt;- nbinomWaldTest(dds)\n')
-  }
-  blind_desc <- if (blind_disp) {
-    paste0(' With no replicates (n&nbsp;=&nbsp;1 per group), the dispersion trend is fitted on the most stable half ',
-           'of expressed genes (smallest between-sample change, mean normalized count &gt;&nbsp;5) and applied to all genes.',
-           if (low_minmu) sprintf(paste0(' Because sequencing depth differs between samples, the lower bound on fitted counts ',
-                                         '(<code>minmu</code>) is set to the equivalent of 0.5 count in the deepest library (minmu&nbsp;=&nbsp;%s) instead of the default 0.5, ',
-                                         'so that a gene absent from a shallow sample is not given a fold change in the wrong direction.'),
-                                  format(wald_minmu)) else '')
-  } else ""
-
-  # DESeq2 の design / batch 補正を analysis_params から反映する
+  # design / batch 補正を analysis_params から反映する
   # (deseq2 が記録していない旧出力では従来どおり ~group として表示)。
   ds_design <- pic_param(params, paste0("deseq2_design__", genome),
                          pic_param(params, "deseq2_design", "~group"))
@@ -682,39 +632,42 @@ else 'dds &lt;- nbinomWaldTest(dds)\n')
   }
   # exon+intron: エキソンだけ・イントロンだけの表でも同じ検定を流し、DEG を分けた (pic deseq2 が記録する)。
   ei_desc <- if (identical(pic_param(params, paste0("deseq2_exon_intron__", genome)), "1")) {
-    paste0(' Exon-only and intron-only UMI counts were each analysed the same way with their own size factors, and each DEG is classed as ',
+    paste0(' Exon-only and intron-only UMI counts were each analysed the same way with their own normalization, and each DEG is classed as ',
            '<b>both</b>, <b>exon_only</b> or <b>intron_only</b> (significant in the same direction in both or one), <b>discordant</b> (significant in the opposite direction), ',
            '<b>intron_fraction_shift</b> (neither significant and the intron log<sub>2</sub>FC below half the combined one in its direction) or <b>weak</b> (otherwise).')
   } else ""
 
-  # edgeR: 低カウントの遺伝子のフィルタ・有効ライブラリサイズ・検定 (scripts/r/edger_data.R の fit_edger と同じ)。
-  edger_desc <- ""
-  if (edger) {
+  # 統計の段。補正が TMM なら edgeR だけの流れ (scripts/r/edger_data.R と同じ手順)。そうでない出力
+  # (--pipeline legacy と、TMM に揃える前の出力) は report_legacy.R が書く。
+  design_html <- html_escape(ds_design)
+  de <- if (tmm) {
     min_count <- html_escape(pic_param(params, paste0("stats_min_count__", genome), "3"))
-    edger_desc <- sprintf(paste0(' Genes with too few counts are not tested (<code>filterByExpr(min.count = %s)</code>); their fold changes and p-values are left empty. ',
-                                 'The signed root of the F statistic (<code>stat</code>) ranks the genes for GSEA.'), min_count)
-    test_code <- paste0(
-sprintf('design &lt;- model.matrix(%s, coldata)\n', html_escape(ds_design)),
-'lib &lt;- colSums(umi_counts)\n',
-if (identical(sf_method, "libsize")) 'sf &lt;- lib / exp(mean(log(lib)))  <span class="c"># total UMI</span>\n'
-else 'sf &lt;- DESeq2::estimateSizeFactorsForMatrix(umi_counts)  <span class="c"># median-of-ratios</span>\n',
-'eff &lt;- sf * exp(mean(log(lib))) / exp(mean(log(sf)))  <span class="c"># effective library size</span>\n',
-'y &lt;- DGEList(umi_counts, lib.size = lib)\n',
-'y$samples$norm.factors &lt;- eff / lib\n',
+    disp <- pic_param(params, paste0("stats_common_dispersion__", genome))   # 反復の無いときだけ記録がある
+    list(
+      desc = paste0(
+        '<code>edgeR</code> (', if (nzchar(disp)) 'likelihood ratio test' else 'quasi-likelihood F-test, <code>glmQLFit(robust = TRUE)</code>',
+        '): <code>', design_html, '</code> design, <b>TMM</b> normalization (<code>normLibSizes</code>), ',
+        'all pairwise group contrasts, DEGs at <code>padj&nbsp;&lt;&nbsp;0.1</code>. ',
+        sprintf('Genes with too few counts are not tested (<code>filterByExpr(min.count = %s)</code>); their fold changes and p-values are left empty. ', min_count),
+        'The signed root of the test statistic (<code>stat</code>) ranks the genes for GSEA. ',
+        if (nzchar(disp)) sprintf(paste0(
+          'With no replicates (n&nbsp;=&nbsp;1 per group), one common dispersion (%s) is estimated by treating all samples as one group; ',
+          'the p-values only mark where to look in the plots. '), html_escape(disp)) else '',
+        'Expression values are counts per million (<code>cpm</code>); PCA and DEG clusters use log<sub>2</sub> CPM of the tested genes.'),
+      code = paste0(
+sprintf('design &lt;- model.matrix(%s, coldata)\n', design_html),
+'y &lt;- DGEList(umi_counts)\n',
 sprintf('keep &lt;- filterByExpr(y, design = design, min.count = %s)\n', min_count),
-'fit &lt;- glmQLFit(y[keep, , keep.lib.sizes = TRUE], design, robust = TRUE)\n',
+'y &lt;- normLibSizes(y[keep, , keep.lib.sizes = TRUE])  <span class="c"># TMM</span>\n',
+'logcpm &lt;- cpm(y, log = TRUE)  <span class="c"># PCA, DEG clusters</span>\n',
+if (nzchar(disp)) paste0(
+'y &lt;- estimateGLMCommonDisp(y, method = "deviance", robust = TRUE, subset = NULL,\n                           interval = c(0, 100))\n',
+'fit &lt;- glmFit(y, design)\n') else 'fit &lt;- glmQLFit(y, design, robust = TRUE)\n',
 '<span class="c"># for each pairwise group contrast (A vs B):</span>\n',
-'res &lt;- glmQLFTest(fit, contrast = A_minus_B)$table\n',
-'res$stat &lt;- sign(res$logFC) * sqrt(res$F)\n',
-'res$padj &lt;- p.adjust(res$PValue, "BH")')
-  } else {
-    test_code <- paste0(
-sprintf('dds &lt;- DESeqDataSetFromMatrix(umi_counts, coldata, design = %s)\n', html_escape(ds_design)),
-sf_code,
-'<span class="c"># for each pairwise group contrast (A vs B):</span>\n',
-'res &lt;- results(dds, contrast = c("group", "A", "B"),\n',
-'               independentFiltering = FALSE, cooksCutoff = FALSE)')
-  }
+if (nzchar(disp)) 'res &lt;- glmLRT(fit, contrast = A_minus_B)$table\nres$stat &lt;- sign(res$logFC) * sqrt(res$LR)\n'
+else 'res &lt;- glmQLFTest(fit, contrast = A_minus_B)$table\nres$stat &lt;- sign(res$logFC) * sqrt(res$F)\n',
+'res$padj &lt;- p.adjust(res$PValue, "BH")'))
+  } else legacy_stats_step(params, genome, design_html)
 
   step_defs <- c(pre_steps, list(
     align_step,
@@ -729,16 +682,12 @@ sf_code,
 
     list(name = "Differential Expression",
       desc = paste0('Join the per-sample UMI counts into a genes&times;samples matrix and run ',
-                    if (edger) '<code>edgeR</code> (quasi-likelihood F-test, <code>glmQLFit(robust = TRUE)</code>): '
-                    else '<code>DESeq2</code>: ',
-                    '<code>', html_escape(ds_design), '</code> design, <b>', sf_label, '</b> size factors, ',
-                    'all pairwise group contrasts, DEGs at <code>padj&nbsp;&lt;&nbsp;0.1</code>.', edger_desc,
-                    sf_note, blind_desc, batch_desc, batch_vis, ei_desc),
+                    de$desc, batch_desc, batch_vis, ei_desc),
       code = code_block(paste0(
 '<span class="c"># R</span>\n',
 'grp &lt;- c("Cntl_Nega","Cntl_Nega","Cntl_Nega", "Cntl_Posi","Cntl_Posi","Cntl_Posi", ...)  <span class="c"># one per sample</span>\n',
 coldata_code,
-test_code)))
+de$code)))
   ))
   steps <- vapply(seq_along(step_defs), function(i) {
     d <- step_defs[[i]]; step(as.character(i), d$name, d$desc, d$code)
@@ -882,7 +831,7 @@ render_report_page <- function(title, nav_html, body_html, reg, asset_dir, out_h
   # 同じ文字列を返す (長さ 1 の値のリストをまとめて書くので数十倍速い。report_json.R)。
   plots_json <- pic_to_json(reg$plots, digits = 6)
   expr_json <- pic_to_json(if (length(reg$expr) > 0) reg$expr else stats::setNames(list(), character(0)), digits = 6)
-  # 部分集合 PCA 用の rlog 行列 (群を選び直して主成分を引き直すために使う)
+  # 部分集合 PCA 用の log の発現行列 (群を選び直して主成分を引き直すために使う)
   pca_json <- pic_to_json(if (length(reg$pca) > 0) reg$pca else stats::setNames(list(), character(0)), digits = 4)
   # 埋め込みファイル (zlib+base64。register_file が作ったもの) — DL 用。1 本ずつ実行されない script 要素に入れる
   file_blocks <- if (length(reg$files) > 0) vapply(names(reg$files), function(id) {
@@ -1003,7 +952,7 @@ fraction_genome <- function(out_dir, frac_key, desc) {
 }
 
 # 1 画分 (graft/host) の解析タブ (data_tabs) を id_prefix "<frac>__" 付きで構築する。
-# 戻り値: list(key, genome, data_tabs) または NULL (DESeq2 出力なし)。
+# 戻り値: list(key, genome, data_tabs) または NULL (検定の出力なし)。
 build_fraction_analysis <- function(reg, frac_key, out_dir, frac_dir, tmp_dir) {
   projs <- pic_report_discover_projects(frac_dir)
   if (length(projs) == 0) return(NULL)

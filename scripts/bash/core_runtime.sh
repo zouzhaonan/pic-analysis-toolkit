@@ -96,7 +96,7 @@ init_config() {
   declare -g TMP_DIR="$output_dir/tmp"
   declare -gr COUNTS_DIR="$output_dir/counts"
   # --count-mode exon+intron のときだけ使う。エキソンだけ・イントロンだけで数えた UMI の表
-  # (pic deseq2 が見つけると、それぞれでも DESeq2 を流して結果表に列を足す)。
+  # (pic deseq2 が見つけると、それぞれでも同じ検定を流して結果表に列を足す)。
   declare -gr COUNTS_EXON_DIR="$output_dir/counts_exon"
   declare -gr COUNTS_INTRON_DIR="$output_dir/counts_intron"
   declare -gr LOG_DIR="$output_dir/log"

@@ -116,7 +116,7 @@
       });
     });
     pts.sort(function (a, b) { return a.ti - b.ti || a.ord - b.ord; });
-    // GSEA の core_enrichment は順位のリスト (DESeq2 の stat の大きい順) の並び。ES < 0 (NES < 0) では
+    // GSEA の core_enrichment は順位のリスト (stat の大きい順) の並び。ES < 0 (NES < 0) では
     // リストの下の端に近いほど寄与が大きいので逆にし、端から数えた順 (rk) を遺伝子に持たせる。
     // 和集合の遺伝子は、出てくる点の中でいちばん端に近い rk を使う (_picAddGeneSet がこの順に並べる)。
     var byKey = {};
@@ -729,7 +729,7 @@
         legend: { orientation: "h", yanchor: "bottom", y: 1 + 6 / plotH, x: 0 },
         margin: mar,
         // 縦軸名は左端に 1 つだけ
-        annotations: [{ text: "Normalized count", xref: "paper", yref: "paper", x: 0, y: 0.5,
+        annotations: [{ text: data.unit || "Normalized count", xref: "paper", yref: "paper", x: 0, y: 0.5,
                         xanchor: "center", yanchor: "middle", xshift: -62, textangle: -90,
                         showarrow: false, font: { size: 14 } }]
       };
@@ -1111,7 +1111,7 @@
     // ID で当たらなければ記号で引く (human_ortholog のセットは記号が人のものでも ID は表の遺伝子)。
     // 同じ名前で同じ遺伝子の集合のグループが既にあれば足さずにそれを返す。遺伝子が違えば同じ名前でも別に足す。
     // 並び順: 遺伝子に rk (GSEA の端から数えた順) があればその小さい順。無ければ (ORA)、全比較での
-    // DESeq2 の pvalue の最小値が小さい順 (Top 10 DEGs と同じ基準)。値の無い遺伝子は最後。
+    // pvalue の最小値が小さい順 (Top 10 DEGs と同じ基準)。値の無い遺伝子は最後。
     // 同じ値どうし (と値の無いものどうし) はジーンセットの並びのまま。
     function minPval(gi) {
       var pp = (data.pval && data.pval[gi]) || [], m = Infinity;
@@ -1613,7 +1613,7 @@
     //       (データバーは残りのサンプルの最大で引き直す)
     //   Correlation … 行・列を外す。値はそのまま、色の幅だけ表示中のサンプル (対角を除く) の最小〜最大に引き直す
     //   PCA … 残りのサンプルで主成分を引き直す (picRecomputePCA)
-    //   DEG / Expression / Enrichment … DESeq2 は全サンプルで計算したもの。外したサンプルの列・点を隠し、
+    //   DEG / Expression / Enrichment … 検定は全サンプルで計算したもの。外したサンプルの列・点を隠し、
     //       丸ごと外した group を含む比較を隠す (注記は出さない)。
     // 除外が無いときは何もしない (図・表は元のまま)。
     function exInitModel() {

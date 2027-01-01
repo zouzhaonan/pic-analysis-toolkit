@@ -98,9 +98,7 @@ save_deg_lists <- function(stats, contrasts, out_dir, project_name, fdr) {
 }
 
 # contrast 関連の DEG データ (CSV / リスト) を出力する。書いたファイルのパスを返す。
-# dds / label / contrast_plot_dir は旧・静的画像出力用の名残で、現在は使用しない
-# (呼び出し側の互換のため引数は維持)。
-save_contrast_plots <- function(dds, label, stats, contrasts, normalized_count_table, out_dir, project_name, fdr, contrast_plot_dir = out_dir) {
+save_contrast_plots <- function(stats, contrasts, normalized_count_table, out_dir, project_name, fdr) {
   f_norm <- save_deg_normalized_count(
     stats = stats,
     normalized_count_table = normalized_count_table,

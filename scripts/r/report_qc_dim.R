@@ -211,7 +211,7 @@ section_mapping_qc <- function(msum, section_id = "qc", heading = "1. Mapping QC
 }
 
 # ---------------------------------------------------------------------------
-# DESeq2: PCA / heatmap (plotly)
+# PCA / heatmap (plotly)
 # ---------------------------------------------------------------------------
 
 pca_variance_pct <- function(deseq2_dir, project, tag = "") {
@@ -444,7 +444,7 @@ build_pca_plots <- function(reg, deseq2_dir, project, group_pal = NULL, id_prefi
   varpct <- pca_variance_pct(deseq2_dir, project, tag)
   pal <- ensure_palette(group_pal, d$group)
 
-  # 群の部分集合だけで主成分を引き直せるよう、rlog 行列 (分散上位 PCA_POOL_GENES) を
+  # 群の部分集合だけで主成分を引き直せるよう、log の発現行列 (分散上位 PCA_POOL_GENES) を
   # レポートに埋め込む。report.js が選択された群のサンプルで上位 ntop を選び直し、
   # 中心化/標準化のうえ PCA を再計算する。旧バージョンの出力にはこの CSV が無いので、
   # その場合は従来どおり静的な PCA (全サンプル) のみになる。

@@ -191,7 +191,7 @@ build_gene_page_plot <- function(plot_df, panel_labels) {
       strip.background = ggplot2::element_blank(),
       panel.border = ggplot2::element_rect(color = "black", fill = NA, linewidth = vcfg$box_linewidth)
     ) +
-    ggplot2::labs(y = "Normalized count")
+    ggplot2::labs(y = "Normalized expression")
 }
 
 save_normalized_count_pdf <- function(plot_df, output_path) {

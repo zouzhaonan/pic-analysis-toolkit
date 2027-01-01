@@ -1,7 +1,7 @@
 #!/usr/bin/env Rscript
 
 # 役割:
-#   DESeq2 stats から ORA/GSEA enrichment を独立実行する。
+#   検定の stats から ORA/GSEA enrichment を独立実行する。
 # 入力:
 #   stats CSV、genome、出力先、各種 enrichment オプション。
 # 出力:

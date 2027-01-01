@@ -165,79 +165,6 @@ format_contrast_label <- function(numerator, denominator) {
   paste0(format_group_label(numerator), " / ", format_group_label(denominator))
 }
 
-# サイズ因子を推定して dds に設定する。
-#
-# 既定は DESeq2 標準の ratio (median-of-ratios, estimateSizeFactors(type = "ratio"))。
-# 次のどちらかのときだけ、機械的にライブラリサイズ (総 UMI) 正規化に切り替える。
-#   - error: ratio が計算できない (全遺伝子のどこかの検体に 0 がある等で error、
-#     または非有限・0 以下の値が出た)。
-#   - degenerate: サイズ因子が深度差を反映していない (下の退化の検知に当たった)。
-#     例: 2 検体・浅い UMI で同じカウントどうしの遺伝子が多いと、比の中央値が 1 の塊に
-#     落ちて全検体ちょうど 1 になる。その状態では normalizedCountTable が生カウントと
-#     同一になり、深いサンプルほど高発現に見えるバイアスが全遺伝子に入る。
-# 以前の既定 poscounts は使わない。検出遺伝子数の多い検体ほど sf が小さく出て、比較の
-# log2FC 全体が片寄るため (2026-12-16 の 30 件の比較で、ずれの中央値 ratio 0.075 / poscounts 0.346)。
-pic_set_size_factors <- function(dds) {
-  lib <- colSums(DESeq2::counts(dds))
-  lib <- pmax(lib, 1)
-
-  ratio_err <- NULL
-  sf <- tryCatch(
-    DESeq2::sizeFactors(DESeq2::estimateSizeFactors(dds, type = "ratio")),
-    error = function(err) {
-      ratio_err <<- conditionMessage(err)
-      NULL
-    }
-  )
-  if (is.null(ratio_err) && (is.null(sf) || any(!is.finite(sf)) || any(sf <= 0))) {
-    ratio_err <- "サイズ因子に非有限または 0 以下の値"
-  }
-
-  degenerate <- FALSE
-  if (is.null(ratio_err) && length(sf) >= 2) {
-    # サイズ因子が深度差をどれだけ追随できているかで判定する。
-    # 正常なら log(sizeFactor) は log(ライブラリサイズ) と同程度にばらつく。
-    # 退化していると、深度が何倍違ってもサイズ因子はほぼ動かない。
-    # (異常サンプル 1 本だけが外れる場合に単純な最大/最小比では検知できないため、
-    #  ばらつきの比で判定する。)
-    sd_sf <- stats::sd(log(sf))
-    sd_lib <- stats::sd(log(lib))
-    degenerate <- is.finite(sd_lib) && sd_lib > 0 &&
-      (sd_sf < 1e-8 || (sd_lib > 0.1 && sd_sf < 0.2 * sd_lib))
-  }
-
-  reason <- ""
-  if (!is.null(ratio_err)) {
-    reason <- "error"
-    message(
-      "[WARN] ratio (median-of-ratios) のサイズ因子を計算できません (",
-      gsub("[[:space:]]+", " ", trimws(ratio_err)), ")。",
-      "ライブラリサイズ正規化に切り替えます。"
-    )
-  } else if (degenerate) {
-    reason <- "degenerate"
-    message(
-      "[WARN] ratio (median-of-ratios) のサイズ因子がライブラリ深度を反映していません ",
-      sprintf("(sizeFactor 比 %.2f / ライブラリサイズ比 %.2f)。",
-              max(sf) / min(sf), max(lib) / min(lib)),
-      "ライブラリサイズ正規化に切り替えます。"
-    )
-  }
-  method <- if (nzchar(reason)) "libsize" else "ratio"
-  if (nzchar(reason)) sf <- lib / exp(mean(log(lib)))
-  message(sprintf("[INFO] size factor method: %s%s (sizeFactor %s)",
-                  method, if (nzchar(reason)) paste0(" (fallback: ", reason, ")") else "",
-                  paste(sprintf("%.3f", sf), collapse = ", ")))
-
-  # 実際に採用した方法と、切り替えた理由を記録する
-  # (summary/analysis_params.tsv と HTML レポートの Materials & Methods が参照する)。
-  assign("pic_size_factor_method", method, envir = globalenv())
-  assign("pic_size_factor_fallback", reason, envir = globalenv())
-
-  DESeq2::sizeFactors(dds) <- sf
-  dds
-}
-
 # summary/analysis_params.tsv に key<TAB>value を追記/更新する。
 pic_write_analysis_param <- function(out_dir, key, value) {
   f <- file.path(dirname(normalizePath(out_dir, mustWork = FALSE)),
@@ -273,10 +200,10 @@ pic_remove_analysis_params <- function(out_dir, keys) {
   invisible(TRUE)
 }
 
-# カウント行列 (UMI_count の表) から DESeqDataSet を作り、サイズ因子を確定させる。
-# fit と rlog の両方がこれから始める (同じ入力なら同じ dds・同じサイズ因子になる)。
+# カウント行列 (UMI_count の表) から、検定に使うカウント (MT と全検体 0 の遺伝子を除く)・サンプルの表・
+# design の式を作る。fit と rlog の両方がこれから始める。
 # covariates (--covariate) を渡すと design を ~ <共変量…> + group にする (deseq2_common.R)。
-build_deseq_dds <- function(mat, def, covariates = character(0)) {
+build_count_design <- function(mat, def, covariates = character(0)) {
   mat_filtered <- mat |>
     dplyr::filter(.data$chr != "MT" | is.na(.data$chr)) |>
     dplyr::filter(dplyr::if_any(-(1:4), ~ .x > 0))
@@ -303,10 +230,8 @@ build_deseq_dds <- function(mat, def, covariates = character(0)) {
     for (cv in covariates) label_df[[cv]] <- cov_tbl[[cv]][match(label_df$sample, cov_tbl$sample)]
   }
 
-  # DESeq2 は design の因子の水準名に make.names() をかけて重複を調べる。「label-_TUC+」と
-  # 「label+_TUC+」はどちらも「label._TUC.」になるので DESeqDataSet が作れない。
-  # 水準名が R の名前として正しくないときだけ、DESeq2 には g1, g2, … の符号を渡す
-  # (群名は label にそのまま残し、results() の contrast は fit_deseq() で符号に直す)。
+  # 群名が R の名前として正しくないとき (+ - などを含む) だけ、design には g1, g2, … の符号を渡す
+  # (群名は label にそのまま残し、比較は検定のときに group_code で符号に直す)。
   levels_orig <- levels(label_df$group)
   levels_code <- pic_design_levels(levels_orig)
   col_df <- label_df
@@ -316,7 +241,7 @@ build_deseq_dds <- function(mat, def, covariates = character(0)) {
 
   design <- ~group
   if (length(covariates)) {
-    # 共変量は因子。列名・水準名が R の名前として正しくなければ cov1… / c1… の符号を DESeq2 に渡す
+    # 共変量は因子。列名・水準名が R の名前として正しくなければ cov1… / c1… の符号を渡す
     # (群名と同じ理由。表示と label には元の名前を残す)。
     cov_names <- pic_covariate_design_names(covariates)
     if (anyDuplicated(cov_names)) {
@@ -345,111 +270,8 @@ build_deseq_dds <- function(mat, def, covariates = character(0)) {
     message(sprintf("[INFO] design: %s", pic_design_label(covariates)))
   }
 
-  dds <- DESeq2::DESeqDataSetFromMatrix(
-    countData = count_matrix[, label_df$sample, drop = FALSE],
-    colData = col_df,
-    design = design
-  )
-  S4Vectors::metadata(dds)$pic_group_code <- stats::setNames(levels_code, levels_orig)
-  # サイズ因子を先に確定させる (退化時はライブラリサイズにフォールバック)。
-  # 設定済みなら DESeq() はサイズ因子を再推定しない。
-  dds <- pic_set_size_factors(dds)
-
-  list(dds = dds, label = label_df)
-}
-
-# rlog (blind = TRUE) を fork した子で回し始める (--part all で threads > 1 のとき、DESeq() と同時に)。
-# rlog は design を ~1 にして分散を推定し直すので、DESeq() の前の dds から作っても後の dds から
-# 作っても同じ行列になる。返り値を collect_rlog_matrix() に渡して受け取る。
-start_rlog_job <- function(dds, master_pid = Sys.getpid()) {
-  force(master_pid)   # 既定値の評価を fork の前に (子の中で評価すると子の pid になる)
-  parallel::mcparallel({
-    pic_start_child_guard(master_pid)   # 親が殺されたら、rlog の途中でもこの子を止める (deseq2_common.R)
-    r <- compute_rlog_matrix(dds)
-    pic_exit_if_orphaned(master_pid)    # 親が殺されていたら結果を送らずに終わる (analysis_runtime.R)
-    r
-  }, silent = TRUE)
-}
-
-# DESeq() と比較ごとの results()。
-#   - results() は比較ごとに fork して並べる (比較どうしは独立。1 比較 1〜2 秒かかる)。
-#     worker の数は pic_n_workers (threads・比較の数・メモリ) で決める。busy は同時に走っている
-#     ほかの子 (rlog) の分: threads と mem_gb からその分を引く。
-#   - DESeq() 自体の parallel = TRUE は使わない (36 サンプルで試すと、子に dds を渡す手間で 1 本より遅い)。
-fit_deseq <- function(dds, contrasts, threads = 1L, mem_gb = Inf, master_pid = Sys.getpid(),
-                      busy_threads = 0L, busy_gb = 0) {
-  force(master_pid)   # 既定値の評価を fork の前に (子の中で評価すると子の pid になる)
-  group_code <- S4Vectors::metadata(dds)$pic_group_code   # 群名 -> DESeq2 に渡した水準名 (build_deseq_dds)
-  deseq_fit <- tryCatch(
-    DESeq2::DESeq(dds),
-    error = function(err) err
-  )
-
-  if (inherits(deseq_fit, "error")) {
-    no_rep_msg <- grepl(
-      "estimation of dispersion is not possible",
-      conditionMessage(deseq_fit),
-      fixed = TRUE
-    )
-    if (!isTRUE(no_rep_msg)) {
-      stop(deseq_fit)
-    }
-
-    nc <- DESeq2::counts(dds, normalized = TRUE)
-    rng <- apply(log2(nc + 1), 1, function(x) diff(range(x)))
-    ok <- rowMeans(nc) > 5
-    stable <- ok & rng <= stats::quantile(rng[ok], 0.5)
-    ref <- dds[stable, ]
-    DESeq2::design(ref) <- ~1
-    ref <- DESeq2::estimateDispersionsFit(DESeq2::estimateDispersionsGeneEst(ref))
-    DESeq2::dispersions(dds) <- pmax(DESeq2::dispersionFunction(ref)(rowMeans(nc)), 1e-8)
-    # mu の下限 (minmu) を「いちばん深いサンプルの 0.5 カウント」に合わせる。
-    # DESeq2 の既定 minmu = 0.5 は生カウントの尺度なので、深さが大きく違う (n = 1 で
-    # ライブラリサイズ正規化になったときなど) と、浅いサンプルの下限が正規化値で深いサンプルの
-    # 1 カウントを上回り、浅いサンプルで 0 の遺伝子の LFC が逆向き (浅い側が高い) になる。
-    # 深さがそろっていれば 0.5 のまま (既定と同じ)。
-    sf <- DESeq2::sizeFactors(dds)
-    minmu <- min(0.5, 0.5 * min(sf) / max(sf))
-    dds <- DESeq2::nbinomWaldTest(dds, minmu = minmu)
-    assign("pic_dispersion_method", "stable_trend", envir = globalenv())
-    assign("pic_wald_minmu", minmu, envir = globalenv())
-  } else {
-    dds <- deseq_fit
-    assign("pic_dispersion_method", "group", envir = globalenv())
-    assign("pic_wald_minmu", 0.5, envir = globalenv())
-  }
-
-  one_result <- function(cv) {
-    if (!is.null(group_code)) cv[2:3] <- unname(group_code[cv[2:3]])
-    DESeq2::results(
-      dds,
-      contrast = cv,
-      lfcThreshold = log2(1),
-      independentFiltering = FALSE,
-      cooksCutoff = FALSE
-    )
-  }
-  mem <- deseq2_mem_estimate_gb(nrow(dds), ncol(dds))
-  workers <- pic_n_workers(max(1L, threads - busy_threads), length(contrasts),
-                           per_worker_gb = mem$results_worker, mem_gb = mem_gb - busy_gb, main_gb = mem$main)
-  results_list <- if (workers > 1L && .Platform$OS.type == "unix") {
-    message(sprintf("[INFO] results(): %d contrasts on %d workers", length(contrasts), workers))
-    res <- parallel::mclapply(contrasts, function(cv) {
-      pic_exit_if_orphaned(master_pid)
-      r <- one_result(cv)
-      pic_exit_if_orphaned(master_pid)
-      r
-    }, mc.cores = workers)
-    bad <- vapply(res, function(r) !inherits(r, "DESeqResults"), logical(1))
-    if (any(bad)) stop(sprintf("DESeq2::results failed for: %s (%s)", paste(names(contrasts)[bad], collapse = ", "),
-                               paste(unique(vapply(res[bad], function(r) paste(as.character(r), collapse = " "), character(1))), collapse = " | ")),
-                       call. = FALSE)
-    res
-  } else {
-    lapply(contrasts, one_result)
-  }
-
-  list(dds = dds, stats = results_list)
+  list(counts = count_matrix[, label_df$sample, drop = FALSE], col_df = col_df, design = design,
+       group_code = stats::setNames(levels_code, levels_orig), label = label_df)
 }
 
 build_stats_tables <- function(results_list, contrasts, e2g, fdr) {
@@ -492,11 +314,8 @@ build_stats_tables <- function(results_list, contrasts, e2g, fdr) {
   list(stats = stats)
 }
 
-build_normalized_counts <- function(dds, e2g) {
-  normcount <- tibble::as_tibble(
-    DESeq2::counts(dds, normalized = TRUE),
-    rownames = "ens_gene"
-  )
+build_normalized_counts <- function(norm, e2g) {
+  normcount <- tibble::as_tibble(norm, rownames = "ens_gene")
 
   if (nrow(e2g) > 0) {
     normcount <- dplyr::left_join(
@@ -553,43 +372,14 @@ build_deg_count_summary <- function(stats, contrasts, fdr) {
   })
 }
 
-# rlog (blind = TRUE) の行列。DEG のクラスタ分けと PCA が同じものを使うので、main で 1 回だけ
-# 計算して両方に渡す (rlog はサンプルが多いと DESeq2 の段で一番重い)。失敗したら NULL。
-compute_rlog_matrix <- function(dds) {
-  tryCatch(
-    SummarizedExperiment::assay(DESeq2::rlog(dds, blind = TRUE)),
-    error = function(err) NULL
-  )
-}
-
-# start_rlog_job が子で回した rlog を受け取る。子が無い・落ちたときはここで計算する (同じ行列)。
-collect_rlog_matrix <- function(dds, rlog_job = NULL) {
-  if (!is.null(rlog_job)) {
-    res <- parallel::mccollect(rlog_job, wait = TRUE)[[1]]
-    if (is.null(res) || is.matrix(res)) return(res)
-    message("[WARN] rlog の子が失敗したので、計算し直します")
-  }
-  compute_rlog_matrix(dds)
-}
-
-build_rlog_matrix_for_degpatterns <- function(dds, rlog_mat = NULL) {
-  rlog_try <- if (is.null(rlog_mat)) compute_rlog_matrix(dds) else rlog_mat
-  if (!is.null(rlog_try)) {
-    return(rlog_try)
-  }
-
-  norm <- DESeq2::counts(dds, normalized = TRUE)
-  log2(norm + 1)
-}
-
+# log_expr は log の発現行列 (標準は log CPM、legacy は rlog)。
 build_degpattern_outputs <- function(
-  dds,
+  log_expr,
   label,
   stats,
   e2g,
   fdr,
-  min_cluster_size = 5L,
-  rlog_mat = NULL
+  min_cluster_size = 5L
 ) {
   deg_genes <- stats |>
     dplyr::filter(
@@ -610,8 +400,7 @@ build_degpattern_outputs <- function(
     ))
   }
 
-  rlog_mat <- build_rlog_matrix_for_degpatterns(dds, rlog_mat)
-  deg_genes <- intersect(deg_genes, rownames(rlog_mat))
+  deg_genes <- intersect(deg_genes, rownames(log_expr))
   if (length(deg_genes) == 0) {
     return(list(
       cluster_gene = tibble::tibble(),
@@ -621,7 +410,7 @@ build_degpattern_outputs <- function(
     ))
   }
 
-  mat <- rlog_mat[deg_genes, , drop = FALSE]
+  mat <- log_expr[deg_genes, , drop = FALSE]
   sample_meta <- label |>
     dplyr::select("sample", "group") |>
     dplyr::distinct()
@@ -904,16 +693,10 @@ pic_split_count_dirs <- function(count_dir, def) {
 }
 
 # 1 つの表 (エキソンだけ・イントロンだけ) で、合算と同じ design・比較・手法の検定を流す。
-# サイズ因子はその表だけで決める。合算の記録 (pic_size_factor_method など) は書き換えない。
-pic_fit_part_stats <- function(count_dir, def, contrasts, e2g, covariates, threads = 1L, mem_gb = Inf, pipeline = "standard") {
-  keys <- c("pic_stats_method", "pic_size_factor_method", "pic_size_factor_fallback", "pic_dispersion_method", "pic_wald_minmu")
-  saved <- mget(keys, envir = globalenv(), ifnotfound = list(NULL))
-  on.exit(for (k in keys) {
-    if (is.null(saved[[k]])) suppressWarnings(rm(list = k, envir = globalenv())) else assign(k, saved[[k]], envir = globalenv())
-  }, add = TRUE)
+# 補正の係数はその表だけで決める。
+pic_fit_part_stats <- function(count_dir, def, contrasts, e2g, args) {
   mat <- build_count_matrix(load_umi_tables(def, count_dir), e2g)
-  prep <- build_deseq_dds(mat, def, covariates)
-  fit <- fit_stats(prep$dds, contrasts, pipeline = pipeline, threads = threads, mem_gb = mem_gb)
+  fit <- fit_stats(prepare_stats(mat, def, args), contrasts, args)
   purrr::imap_dfr(fit$stats, function(res, cn) {
     cv <- contrasts[[cn]]
     tibble::tibble(aspect = format_contrast_label(cv[[2]], cv[[3]]), ens_gene = rownames(res),
@@ -944,15 +727,15 @@ pic_exon_intron_class <- function(lfc, padj, e_lfc, e_padj, i_lfc, i_padj, fdr) 
 }
 
 # 合算の stats に exon_log2FC / exon_padj / intron_log2FC / intron_padj / exon_intron_class を足す。
-add_exon_intron_columns <- function(stats, split_dirs, def, contrasts, e2g, covariates, fdr, threads = 1L, mem_gb = Inf, pipeline = "standard") {
+add_exon_intron_columns <- function(stats, split_dirs, def, contrasts, e2g, args) {
   for (part in c("exon", "intron")) {
     message(sprintf("[INFO] Running the statistics on %s-only counts (%s)", part, split_dirs[[part]]))
-    ps <- pic_fit_part_stats(split_dirs[[part]], def, contrasts, e2g, covariates, threads, mem_gb, pipeline)
+    ps <- pic_fit_part_stats(split_dirs[[part]], def, contrasts, e2g, args)
     names(ps)[3:4] <- paste0(part, c("_log2FC", "_padj"))
     stats <- dplyr::left_join(stats, ps, by = c("aspect", "ens_gene"))
   }
   stats$exon_intron_class <- pic_exon_intron_class(
     stats$log2FoldChange, stats$padj, stats$exon_log2FC, stats$exon_padj,
-    stats$intron_log2FC, stats$intron_padj, fdr)
+    stats$intron_log2FC, stats$intron_padj, args$fdr)
   stats
 }
